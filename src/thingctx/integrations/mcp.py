@@ -63,7 +63,7 @@ from thingctx.runtime import ThingClient, to_text
 from thingctx.thing import TOOL_SEP, _tool_name, _tool_slug, parse_thing, thing_slug
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator, Awaitable, Callable
+    from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 
     from mcp import types
     from mcp.server.lowlevel import Server
@@ -1296,6 +1296,96 @@ def _is_loopback_host(host: str) -> bool:
     return (host or "").strip().lower() in ("127.0.0.1", "localhost", "::1")
 
 
+# The Host values a client on this machine sends to a loopback bind, bare or with
+# any port. The loopback origins are these behind http://.
+_LOOPBACK_HOSTS = ("127.0.0.1", "127.0.0.1:*", "localhost", "localhost:*", "[::1]", "[::1]:*")
+
+
+def _listed(value: str, allowed: Sequence[str]) -> bool:
+    """Whether a Host or Origin value is on an allowlist of lower case entries.
+
+    An entry that ends in ``:*`` matches its name with any numeric port. Any
+    other entry matches the whole value.
+    """
+    value = value.lower()
+    for entry in allowed:
+        if entry.endswith(":*"):
+            port = value.removeprefix(entry[:-1])
+            if port != value and port.isascii() and port.isdecimal():
+                return True
+        elif value == entry:
+            return True
+    return False
+
+
+def _guard_http_forgery(
+    app: Any, host: str, *, allowed_hosts: Sequence[str], allowed_origins: Sequence[str]
+) -> Any:
+    """Wrap the ASGI app so a request a web page can forge is refused first.
+
+    A page in the user's browser can reach this server, directly or by DNS
+    rebinding. These checks run before the bearer guard and any MCP session:
+
+    - ``Origin`` not accepted: 403. A loopback bind accepts the loopback
+      origins; ``allowed_origins`` adds more on any bind. A request with no
+      ``Origin`` passes: a client that is not a browser sends none, and neither
+      does a browser on a plain GET.
+    - ``Host`` not exactly one known name: 421, which stops a rebinding page's
+      GET. The known names are the loopback names on a loopback bind, plus
+      ``allowed_hosts`` on any bind once it lists some. A bind off loopback with
+      no ``allowed_hosts`` does not check ``Host``.
+    - No ``Mcp-Session-Id`` on anything but a POST: 400, so a page's GET opens
+      no session.
+    - A WebSocket handshake: refused. The transport has no such endpoint, and
+      any page can open one.
+    """
+    # optional dep, kept local so the core imports without the extra
+    from starlette.responses import PlainTextResponse  # noqa: PLC0415
+
+    loopback = _is_loopback_host(host)
+    origins = [
+        *((f"http://{name}" for name in _LOOPBACK_HOSTS) if loopback else ()),
+        *(origin.lower() for origin in allowed_origins),
+    ]
+    hosts = (
+        [*_LOOPBACK_HOSTS, *(name.lower() for name in allowed_hosts)]
+        if loopback or allowed_hosts
+        else None
+    )
+
+    async def wrapped(scope: Any, receive: Any, send: Any) -> None:
+        kind = scope.get("type")
+        if kind == "websocket":
+            await send({"type": "websocket.close"})
+            return
+        if kind != "http":
+            await app(scope, receive, send)
+            return
+
+        def sent(name: bytes) -> list[str]:
+            return [v.decode("latin-1") for k, v in scope.get("headers") or [] if k.lower() == name]
+
+        origin, named = sent(b"origin"), sent(b"host")
+        if not all(_listed(value, origins) for value in origin):
+            logger.warning("refused a request with Origin %.200r", origin)
+            refusal = PlainTextResponse("Invalid Origin header", status_code=403)
+        elif hosts is not None and not (len(named) == 1 and _listed(named[0], hosts)):
+            logger.warning("refused a request with Host %.200r", named)
+            refusal = PlainTextResponse("Invalid Host header", status_code=421)
+        elif scope.get("method") != "POST" and not sent(b"mcp-session-id"):
+            refusal = PlainTextResponse("Bad Request: Missing session ID", status_code=400)
+        else:
+            await app(scope, receive, send)
+            return
+        await refusal(scope, receive, send)
+
+    return wrapped
+
+
+def _csv_env(name: str) -> list[str]:
+    return [item.strip() for item in (os.environ.get(name) or "").split(",") if item.strip()]
+
+
 def _default_block_private_when_exposed(host: str) -> None:
     """On a non-loopback bind, default outbound private-address blocking on.
 
@@ -1441,6 +1531,8 @@ def serve_http(
     port: int = 8080,
     guard: Any = None,
     allow_anonymous: bool | None = None,
+    allowed_hosts: Sequence[str] = (),
+    allowed_origins: Sequence[str] = (),
 ) -> None:
     """Run the MCP server over streamable HTTP (the remote transport).
 
@@ -1452,6 +1544,12 @@ def serve_http(
     each request's bearer token and authorize every bridged call against THAT
     caller; without one the endpoint performs no inbound authentication and a
     non-loopback bind warns at startup, refusing when ``THINGCTX_REQUIRE_AUTH=1``.
+
+    What a web page can forge is refused before the guard and before any
+    session, by the rules in :func:`_guard_http_forgery`. ``allowed_origins``
+    and ``allowed_hosts`` add to what it accepts: list the names a proxy or
+    tunnel in front presents, and the origin of a page that calls this server.
+    An entry is an exact value, or ends in ``:*`` for any port.
     """
     # optional dep, kept local so the core imports without the extra
     import uvicorn  # noqa: PLC0415
@@ -1485,6 +1583,16 @@ def serve_http(
             app,
             guard,
             allow_anonymous=app_allow_anonymous,
+        )
+    app = _guard_http_forgery(
+        app, host, allowed_hosts=allowed_hosts, allowed_origins=allowed_origins
+    )
+    if not (_is_loopback_host(host) or allowed_hosts):
+        print(  # noqa: T201  # CLI output
+            "thingctx-mcp: Host is not checked on this bind. Set "
+            "THINGCTX_MCP_ALLOWED_HOSTS to the names clients reach this server under "
+            "to check it.",
+            file=sys.stderr,
         )
     print(f"thingctx-mcp: serving streamable-http on http://{host}:{port}/", file=sys.stderr)  # noqa: T201  # CLI output
     uvicorn.run(app, host=host, port=port, log_level="warning")
@@ -1521,6 +1629,8 @@ def main() -> None:
             port=args.port,
             guard=guard,
             allow_anonymous=allow_anonymous,
+            allowed_hosts=_csv_env("THINGCTX_MCP_ALLOWED_HOSTS"),
+            allowed_origins=_csv_env("THINGCTX_MCP_ALLOWED_ORIGINS"),
         )
     else:
         asyncio.run(serve(registry))

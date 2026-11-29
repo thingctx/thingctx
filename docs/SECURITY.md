@@ -401,6 +401,53 @@ its own, so binding it to `0.0.0.0` publishes every tool to the network. With
 this set, thingctx refuses to start rather than serve an open surface. Put an
 authenticating proxy in front and keep the flag on.
 
+### Refuse what a web page can forge
+
+A page open in a browser can send requests to this server from the user's own
+machine. Binding loopback does not stop it. The page can send straight to
+`http://127.0.0.1:8080/`, or point its own name at `127.0.0.1` (DNS rebinding)
+so the browser treats the server as part of the page's site. A container port
+forwarded to a workstation is reached the same way.
+
+The streamable HTTP server refuses these before the token guard and before any
+session, with four rules.
+
+`Origin`. A browser puts the page's origin on every request that can change
+state, so an `Origin` the server does not accept gets a 403. A loopback bind
+accepts `http://127.0.0.1`, `http://localhost` and `http://[::1]`, on any port.
+A non loopback bind accepts none until you list one. A request with no `Origin`
+passes this rule: a client that is not a browser sends none, and neither does a
+browser on a plain GET.
+
+`Host`, where the server knows its names. On a loopback bind those are
+`127.0.0.1`, `localhost` and `[::1]`, on any port, and any other `Host` gets a
+421. This is the rule that refuses a rebinding page's GET, which carries the
+page's own name. A non loopback bind is reached under names only you know, so
+`Host` is checked there once you list them, and the server says so at startup
+while it is not.
+
+A session. Only a POST may arrive without an `Mcp-Session-Id`. Any other request
+without one gets a 400, so a GET a page can send opens nothing.
+
+WebSocket. The transport has no WebSocket endpoint, and a page may open one to
+any site, so every handshake is refused.
+
+List more names in two variables, each a comma separated list:
+
+```bash
+THINGCTX_MCP_ALLOWED_HOSTS=mcp.example.com \
+THINGCTX_MCP_ALLOWED_ORIGINS=https://app.example.com \
+thingctx-mcp ./tds/ --http
+```
+
+An entry is an exact value, or ends in `:*` to match any port. A proxy or tunnel
+that forwards its public name to a loopback bind needs that name in the first
+variable, or its requests get a 421. The server logs each value it refuses.
+
+A name you list is a name the server answers to from outside. A loopback bind
+still serves a request that carries no token, so authenticate in the proxy.
+None of these rules replaces inbound authentication on a public bind.
+
 ### Bound what a call can consume
 
 Each of these caps a resource an untrusted document could otherwise exhaust.

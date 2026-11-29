@@ -6,6 +6,7 @@ propagation, and backend selection. No network or media codecs."""
 from __future__ import annotations
 
 import asyncio
+import itertools
 import threading
 from collections.abc import Iterator
 
@@ -16,17 +17,23 @@ from thingctx.thing import WoTAction, WoTForm
 
 
 class _FakeBackend:
-    """Yields a fixed number of frames, or raises after a few. Records the
-    options it was given (so the track selector can be asserted)."""
+    """Yields a fixed number of frames, or frames without end when ``count`` is
+    None, or raises after a few. Holds before frame ``hold_at`` until ``gate``
+    is set. Records the options, the stop event and the thread it was read on."""
 
-    def __init__(self, count: int = 5, *, raise_at: int | None = None):
+    def __init__(
+        self,
+        count: int | None = 5,
+        *,
+        raise_at: int | None = None,
+        hold_at: int | None = None,
+    ):
         self.count = count
         self.raise_at = raise_at
-        self.stopped = False
-        # Set on the worker thread when it observes stop. The worker has to be
-        # scheduled once more to get there, and a loaded machine gives no promise
-        # about when, so a test waits on this rather than polling stopped.
-        self.stopped_event = threading.Event()
+        self.hold_at = hold_at
+        self.gate = threading.Event()
+        self.stop: threading.Event | None = None
+        self.reader: threading.Thread | None = None
         self.seen_options: dict | None = None
 
     def can_open(self, url: str, hint: dict) -> bool:
@@ -34,11 +41,13 @@ class _FakeBackend:
 
     def read(self, url: str, *, options: dict, stop: threading.Event) -> Iterator[Frame]:
         self.seen_options = options
+        self.stop = stop
+        self.reader = threading.current_thread()
         kind = options.get("track", "video")
-        for i in range(self.count):
+        for i in itertools.count() if self.count is None else range(self.count):
+            if i == self.hold_at:
+                self.gate.wait()
             if stop.is_set():
-                self.stopped = True
-                self.stopped_event.set()
                 return
             if self.raise_at is not None and i == self.raise_at:
                 raise RuntimeError("decode boom")
@@ -122,16 +131,65 @@ def test_backend_error_propagates():
         asyncio.run(_collect(inv, _form()))
 
 
+def _held_after_three() -> tuple[_FakeBackend, MediaBinding]:
+    """A source without end that holds after three frames, and a binding whose
+    queue has room for all three. None is shed, and the reader is held at the
+    gate, mid read, when a consumer that wanted three leaves. A test opens the
+    gate only once the loop is closed, so the source never floods a loop."""
+    fake = _FakeBackend(count=None, hold_at=3)
+    return fake, MediaBinding(backends=[fake], max_queue=3)
+
+
+def _reader_ended(fake: _FakeBackend) -> bool:
+    # The generous timeout only bounds a real hang. A reader that outlived it
+    # is then stopped, so one failed test does not leave it spinning.
+    assert fake.reader is not None
+    assert fake.stop is not None
+    fake.reader.join(timeout=30)
+    ended = not fake.reader.is_alive()
+    fake.stop.set()
+    return ended
+
+
 def test_early_break_sets_stop():
-    fake = _FakeBackend(count=1000)
-    inv = MediaBinding(backends=[fake], max_queue=2)
-    frames = asyncio.run(_collect(inv, _form(), limit=3))
-    assert len(frames) == 3
-    # Wait on the worker rather than poll for a second: the thread has to be
-    # scheduled once more to see stop, and a loaded machine does not promise that
-    # inside a fixed window. The generous timeout only bounds a real hang.
-    assert fake.stopped_event.wait(timeout=30), "worker never observed stop"
-    assert fake.stopped
+    fake, inv = _held_after_three()
+    try:
+        frames = asyncio.run(_collect(inv, _form(), limit=3))
+        assert len(frames) == 3
+        # asyncio.run finalizes the generator the consumer left before it
+        # returns, and that sets the event. The reader cannot pass the gate, so
+        # the test reads the event itself, not the backend's view of it.
+        assert fake.stop is not None
+        assert fake.stop.is_set()
+    finally:
+        fake.gate.set()
+    assert _reader_ended(fake)
+
+
+@pytest.mark.parametrize("closed_by", ["asyncio.run", "loop.close"])
+def test_reader_ends_quietly_when_its_loop_is_closed(closed_by, monkeypatch):
+    raised = []
+    monkeypatch.setattr(threading, "excepthook", raised.append)
+    fake, inv = _held_after_three()
+    try:
+        if closed_by == "asyncio.run":
+            frames = asyncio.run(_collect(inv, _form(), limit=3))
+        else:
+            # Closed with the generator still open: nothing has set stop, so the
+            # reader posts a frame to the closed loop, and then the error it got.
+            stream = inv.frames(_ACTION, _form(), {})
+
+            async def _three():
+                return [await anext(stream) for _ in range(3)]
+
+            loop = asyncio.new_event_loop()
+            frames = loop.run_until_complete(_three())
+            loop.close()
+        assert len(frames) == 3
+    finally:
+        fake.gate.set()
+    assert _reader_ended(fake)
+    assert raised == []
 
 
 def test_invoke_is_rejected():

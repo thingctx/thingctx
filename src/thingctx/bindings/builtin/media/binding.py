@@ -647,7 +647,10 @@ class MediaBinding(AuthMixin):
 
         def _emit_control(item: Any) -> None:
             # The reserved slot guarantees this lands without evicting a frame.
-            loop.call_soon_threadsafe(queue.put_nowait, item)
+            # A closed loop refuses the call with RuntimeError; its consumer
+            # went with it, so no one is owed the item.
+            with contextlib.suppress(RuntimeError):
+                loop.call_soon_threadsafe(queue.put_nowait, item)
 
         policy = self._retry
         resume = self._resume

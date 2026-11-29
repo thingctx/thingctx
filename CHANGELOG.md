@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- The streamable HTTP server (`thingctx-mcp --http`, `serve_http`) refuses what a web page can forge. It answered any `Origin` and `Host` before, so a page open in a browser on the same machine could reach it, through DNS rebinding or a forwarded container port, and call its tools with the credentials the server holds. Now, before the token guard and before any session: an `Origin` the server does not accept gets a 403; on a loopback bind a `Host` other than `127.0.0.1`, `localhost` or `[::1]` gets a 421; a request other than a POST with no `Mcp-Session-Id` gets a 400; and a WebSocket handshake is refused. A loopback bind accepts the loopback origins and a non loopback bind accepts none. `THINGCTX_MCP_ALLOWED_ORIGINS` and `THINGCTX_MCP_ALLOWED_HOSTS` list more, and listing hosts turns the `Host` check on for a non loopback bind. A proxy or tunnel that forwards its public name to a loopback bind needs that name listed. `serve_http` takes the same lists as `allowed_origins` and `allowed_hosts`.
+- A media stream's reader thread no longer raises when it posts its last item to an event loop the consumer has closed. Before, the thread died on `RuntimeError: Event loop is closed`, and Python printed the traceback.
+
 ## 0.3.0 - 2026-10-25
 
 ### Added
