@@ -454,3 +454,325 @@ def test_guard_http_app_passthrough_non_post_and_anonymous():
 
     r2 = asyncio.run(run_post())
     assert r2.status_code == 200 and seen == ["POST"], seen
+
+
+# --------------------------------------------------------------------------- #
+# What a web page can forge: the Origin, Host, session and WebSocket rules
+# --------------------------------------------------------------------------- #
+
+_INITIALIZE = {
+    "jsonrpc": "2.0",
+    "id": 1,
+    "method": "initialize",
+    "params": {
+        "protocolVersion": "2025-06-18",
+        "capabilities": {},
+        "clientInfo": {"name": "t", "version": "0"},
+    },
+}
+_PAGE = "http://attacker.example:8080"
+
+
+@contextlib.asynccontextmanager
+async def _running(app):
+    """Run an ASGI app's lifespan around a block, the way a server does."""
+    import asyncio
+
+    inbox = asyncio.Queue()
+    signals = {
+        "lifespan.startup.complete": asyncio.Event(),
+        "lifespan.shutdown.complete": asyncio.Event(),
+    }
+
+    async def send(message):
+        signals[message["type"]].set()
+
+    scope = {"type": "lifespan", "asgi": {"version": "3.0"}}
+    task = asyncio.create_task(app(scope, inbox.get, send))
+    await inbox.put({"type": "lifespan.startup"})
+    await asyncio.wait_for(signals["lifespan.startup.complete"].wait(), timeout=5)
+    try:
+        yield
+    finally:
+        await inbox.put({"type": "lifespan.shutdown"})
+        await asyncio.wait_for(signals["lifespan.shutdown.complete"].wait(), timeout=5)
+        await task
+
+
+def _served(monkeypatch, **serve_kwargs):
+    """What serve_http hands to uvicorn, captured without binding a socket: the
+    app, and the arguments it would run it with."""
+    import sys
+
+    import thingctx.integrations.mcp as mcp_mod
+
+    fake = _FakeUvicorn()
+    monkeypatch.setitem(sys.modules, "uvicorn", fake)
+    monkeypatch.delenv("THINGCTX_REQUIRE_AUTH", raising=False)
+    # An explicit value keeps a non loopback serve_http from changing the environment.
+    monkeypatch.setenv("THINGCTX_BLOCK_PRIVATE", "0")
+    with pytest.raises(SystemExit):
+        mcp_mod.serve_http(_FakeRegistry(), port=0, **serve_kwargs)
+    ((app, run_kwargs),) = fake.calls
+    return app, run_kwargs
+
+
+async def _request(app, method, headers, path="/"):
+    import httpx
+
+    transport = httpx.ASGITransport(app=app)
+    async with (
+        _running(app),
+        httpx.AsyncClient(transport=transport, base_url="http://127.0.0.1:8080") as c,
+    ):
+        return await c.request(
+            method,
+            path,
+            headers={
+                "Content-Type": "application/json",
+                "Accept": "application/json, text/event-stream",
+                **headers,
+            },
+            json=_INITIALIZE if method == "POST" else None,
+        )
+
+
+@pytest.mark.parametrize(
+    ("method", "path", "headers", "status"),
+    [
+        ("POST", "/", {"Host": "127.0.0.1:8080"}, 200),
+        ("POST", "/", {"Host": "localhost"}, 200),
+        ("POST", "/", {"Host": "[::1]:9000"}, 200),
+        ("POST", "/", {"Host": "LOCALHOST:8080"}, 200),
+        ("POST", "/", {"Host": "localhost:8080", "Origin": "http://localhost:6274"}, 200),
+        ("POST", "/", {"Host": "attacker.example:8080", "Origin": _PAGE}, 403),
+        ("POST", "/mcp", {"Host": "attacker.example:8080", "Origin": _PAGE}, 403),
+        ("POST", "/", {"Host": "127.0.0.1:8080", "Origin": _PAGE}, 403),
+        ("DELETE", "/", {"Host": "127.0.0.1:8080", "Origin": _PAGE}, 403),
+        ("GET", "/", {"Host": "127.0.0.1:8080", "Origin": _PAGE}, 403),
+        ("POST", "/", {"Host": "127.0.0.1:8080", "Origin": "null"}, 403),
+        ("POST", "/", {"Host": "127.0.0.1:8080", "Origin": "https://localhost:3000"}, 403),
+        (
+            "POST",
+            "/",
+            {"Host": "127.0.0.1:8080", "Origin": "http://localhost:3000.attacker.example"},
+            403,
+        ),
+        ("POST", "/", {"Host": "attacker.example:8080"}, 421),
+        ("POST", "/mcp", {"Host": "attacker.example:8080"}, 421),
+        ("POST", "/", {"Host": "attacker.example:8080", "Origin": "http://localhost:3000"}, 421),
+        ("POST", "/", {"Host": "attacker.example:8080", "Mcp-Session-Id": "abc"}, 421),
+        ("GET", "/", {"Host": "attacker.example:8080", "Mcp-Session-Id": "abc"}, 421),
+        ("POST", "/", {"Host": "localhost.attacker.example:8080"}, 421),
+        ("POST", "/", {"Host": "localhost:8080@attacker.example"}, 421),
+        ("POST", "/", {"Host": "localhost:*"}, 421),
+        ("GET", "/", {"Host": "127.0.0.1:8080"}, 400),
+        ("DELETE", "/", {"Host": "127.0.0.1:8080"}, 400),
+    ],
+)
+async def test_loopback_bind_serves_only_this_machine(monkeypatch, method, path, headers, status):
+    """A page that reaches a loopback bind, through DNS rebinding or straight
+    from another site, carries its own name in Host or Origin, or has no session:
+    it is refused and opens none. A client on this machine is served."""
+    app, _ = _served(monkeypatch, host="127.0.0.1")
+    r = await _request(app, method, headers, path)
+    assert r.status_code == status
+    assert ("mcp-session-id" in r.headers) is (status == 200)
+
+
+@pytest.mark.parametrize(
+    ("headers", "status"),
+    [
+        ({"Host": "attacker.example:8080", "Origin": _PAGE}, 403),
+        ({"Host": "localhost:8080", "Origin": _PAGE}, 403),
+        ({"Host": "localhost:8080", "Origin": "http://localhost:3000"}, 403),
+        ({"Host": "gateway.internal:8080"}, 200),
+    ],
+)
+async def test_non_loopback_bind_refuses_a_page_without_any_names_listed(
+    monkeypatch, headers, status
+):
+    """A container binds every interface and is often reached through a forwarded
+    port on a workstation. Its names are unknown, so any Host is served, but every
+    Origin is refused until one is listed: a loopback origin there is a page on
+    the caller's machine, not on this one."""
+    app, _ = _served(monkeypatch, host="0.0.0.0")
+    r = await _request(app, "POST", headers)
+    assert r.status_code == status
+
+
+@pytest.mark.parametrize(
+    ("host_header", "status"),
+    [("mcp.example.com", 200), ("localhost:8080", 200), ("attacker.example", 421)],
+)
+async def test_non_loopback_bind_checks_host_once_names_are_listed(
+    monkeypatch, host_header, status
+):
+    """A forwarded port still arrives as localhost, so the loopback names stay
+    accepted beside the listed ones."""
+    app, _ = _served(monkeypatch, host="0.0.0.0", allowed_hosts=["mcp.example.com"])
+    r = await _request(app, "POST", {"Host": host_header})
+    assert r.status_code == status
+
+
+async def test_non_loopback_bind_serves_a_listed_origin(monkeypatch):
+    app, _ = _served(monkeypatch, host="0.0.0.0", allowed_origins=["https://app.example.com"])
+    r = await _request(app, "POST", {"Origin": "https://app.example.com"})
+    assert r.status_code == 200
+
+
+@pytest.mark.parametrize(
+    ("headers", "status"),
+    [
+        ({"Host": "mcp.example.com", "Origin": "https://app.example.com"}, 200),
+        ({"Host": "attacker.example:8080"}, 421),
+        ({"Host": "mcp.example.com", "Origin": _PAGE}, 403),
+    ],
+)
+async def test_listing_a_name_adds_it_and_switches_nothing_off(monkeypatch, headers, status):
+    """A proxy or tunnel in front of a loopback bind presents its public name.
+    Listing it, and a calling page's origin, in any case, serves those and still
+    refuses the rest."""
+    app, _ = _served(
+        monkeypatch,
+        host="127.0.0.1",
+        allowed_hosts=["MCP.Example.com"],
+        allowed_origins=["HTTPS://App.Example.com"],
+    )
+    r = await _request(app, "POST", headers)
+    assert r.status_code == status
+
+
+async def test_a_forged_request_is_refused_before_the_bearer_guard(monkeypatch):
+    """With a token guard configured the rules still apply, and apply first: the
+    guard never sees a forged request, token or not."""
+
+    class _NeverAsked:
+        async def validate(self, token):
+            raise AssertionError("the guard was asked about a forged request")
+
+    app, _ = _served(monkeypatch, host="127.0.0.1", guard=_NeverAsked(), allow_anonymous=True)
+    r = await _request(app, "POST", {"Origin": _PAGE, "Authorization": "Bearer anything"})
+    assert r.status_code == 403
+
+
+async def _through_guard(headers, *, method="POST", kind="http"):
+    """Put one raw ASGI scope through the guard on a loopback bind: the status it
+    answered with, every message it sent, and whether the app behind it ran."""
+    from thingctx.integrations.mcp import _guard_http_forgery
+
+    ran, sent = [], []
+
+    async def inner(scope, receive, send):
+        ran.append(scope["type"])
+
+    async def receive():
+        return {"type": "http.request", "body": b"", "more_body": False}
+
+    async def send(message):
+        sent.append(message)
+
+    app = _guard_http_forgery(inner, "127.0.0.1", allowed_hosts=(), allowed_origins=())
+    scope = {
+        "type": kind,
+        "method": method,
+        "path": "/",
+        "headers": [(name.encode(), value.encode()) for name, value in headers],
+    }
+    await app(scope, receive, send)
+    status = next((m["status"] for m in sent if m["type"] == "http.response.start"), None)
+    return status, sent, bool(ran)
+
+
+_LOCAL = ("host", "127.0.0.1:8080")
+
+
+@pytest.mark.parametrize(
+    ("method", "headers", "status"),
+    [
+        ("POST", [_LOCAL, ("origin", _PAGE)], 403),
+        ("POST", [_LOCAL, ("origin", _PAGE), ("origin", "http://localhost:3000")], 403),
+        ("POST", [_LOCAL, ("origin", "http://localhost:3000"), ("origin", _PAGE)], 403),
+        ("POST", [_LOCAL, ("origin", "")], 403),
+        ("POST", [], 421),
+        ("POST", [_LOCAL, ("host", "attacker.example")], 421),
+        ("GET", [_LOCAL], 400),
+        ("HEAD", [_LOCAL], 400),
+    ],
+)
+async def test_the_guard_refuses_before_the_app_runs(method, headers, status):
+    """A refusal happens ahead of the app, so no session work runs for it. Two
+    values for one header, an empty one and a missing Host are refused too."""
+    answered, _, ran = await _through_guard(headers, method=method)
+    assert answered == status
+    assert not ran
+
+
+@pytest.mark.parametrize(
+    ("method", "headers"),
+    [("POST", [_LOCAL]), ("GET", [_LOCAL, ("mcp-session-id", "abc")])],
+)
+async def test_the_guard_passes_a_local_request_to_the_app(method, headers):
+    answered, _, ran = await _through_guard(headers, method=method)
+    assert answered is None
+    assert ran
+
+
+async def test_a_websocket_handshake_is_refused():
+    """The transport has no WebSocket endpoint, and a page may open one to any
+    site, so the handshake is closed without reaching the app."""
+    _, sent, ran = await _through_guard([_LOCAL], kind="websocket")
+    assert sent == [{"type": "websocket.close"}]
+    assert not ran
+
+
+@pytest.mark.parametrize(
+    ("serve_kwargs", "says_so"),
+    [
+        ({"host": "0.0.0.0"}, True),
+        ({"host": "0.0.0.0", "allowed_hosts": ["mcp.example.com"]}, False),
+        ({"host": "127.0.0.1"}, False),
+    ],
+)
+def test_startup_says_when_host_is_not_checked(monkeypatch, capsys, serve_kwargs, says_so):
+    _served(monkeypatch, **serve_kwargs)
+    assert ("Host is not checked" in capsys.readouterr().err) is says_so
+
+
+def test_serve_http_binds_loopback_unless_told_otherwise(monkeypatch):
+    _, run_kwargs = _served(monkeypatch)
+    assert run_kwargs["host"] == "127.0.0.1"
+
+
+def _main_passes(monkeypatch):
+    """The keyword arguments main() --http hands to serve_http."""
+    import sys
+
+    import thingctx.integrations.mcp as mcp_mod
+
+    passed = {}
+    monkeypatch.setattr(mcp_mod, "serve_http", lambda registry, **kwargs: passed.update(kwargs))
+    monkeypatch.setattr(mcp_mod, "from_args", lambda sources: _FakeRegistry())
+    monkeypatch.setattr(sys, "argv", ["thingctx-mcp", "--http", "demo.ai"])
+    monkeypatch.delenv("THINGCTX_TOKEN_GUARD", raising=False)
+    mcp_mod.main()
+    return passed
+
+
+def test_main_reads_the_listed_names_from_the_environment(monkeypatch):
+    """THINGCTX_MCP_ALLOWED_HOSTS and THINGCTX_MCP_ALLOWED_ORIGINS reach
+    serve_http as lists, split on commas, and the default bind is loopback."""
+    monkeypatch.setenv("THINGCTX_MCP_ALLOWED_HOSTS", "mcp.example.com, proxy.example.com:*")
+    monkeypatch.setenv("THINGCTX_MCP_ALLOWED_ORIGINS", "https://app.example.com")
+    passed = _main_passes(monkeypatch)
+    assert passed["allowed_hosts"] == ["mcp.example.com", "proxy.example.com:*"]
+    assert passed["allowed_origins"] == ["https://app.example.com"]
+    assert passed["host"] == "127.0.0.1"
+
+
+def test_main_lists_no_names_when_the_variables_are_unset(monkeypatch):
+    monkeypatch.delenv("THINGCTX_MCP_ALLOWED_HOSTS", raising=False)
+    monkeypatch.delenv("THINGCTX_MCP_ALLOWED_ORIGINS", raising=False)
+    passed = _main_passes(monkeypatch)
+    assert passed["allowed_hosts"] == []
+    assert passed["allowed_origins"] == []
