@@ -448,14 +448,17 @@ class MqttBinding(AuthMixin):
             # abandoned attempt can never satisfy this one's wait.
             connected = asyncio.Event()
 
+            # The callback reaches the client through the argument paho passes, not
+            # this scope: a callback that holds its own client keeps it alive until a
+            # full collection, and with it the socket pair paho closes only then.
             def _on_connect(
-                _c: Any, _u: Any, _flags: Any, rc: Any, *_args: Any, _ev: asyncio.Event = connected
+                c: Any, _u: Any, _flags: Any, rc: Any, *_args: Any, _ev: asyncio.Event = connected
             ) -> None:  # paho v1+v2
                 if _connack_ok(rc):
                     # paho does not resubscribe after a reconnect; do it here so a
                     # dropped connection transparently restores the subscription.
                     for t in topics:
-                        client.subscribe(t, qos=self._qos)
+                        c.subscribe(t, qos=self._qos)
                     loop.call_soon_threadsafe(_ev.set)
 
             client.on_connect = _on_connect
