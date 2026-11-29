@@ -152,6 +152,11 @@ def _raw_body_value(arguments: Any) -> Any:
 
 
 _STREAM_CHUNK = 1024 * 1024  # 1 MiB read size for streamed bodies
+# The wait before an SSE stream that dropped is opened again, until the server sets
+# its own with a retry field, and the most a run of failed attempts doubles it to.
+# HTML leaves the first to the client ("a few seconds") and allows the backoff.
+SSE_RETRY = 3.0
+SSE_MAX_RETRY = 60.0
 
 
 async def _aiter_file(fh: Any, chunk: int = _STREAM_CHUNK) -> AsyncIterator[Any]:
@@ -681,16 +686,20 @@ class HttpBinding(AuthMixin):
         A denied or failed subscription (a 4xx/5xx response, e.g. a 401 for a
         missing or wrong token) raises ``TransportError`` when iteration begins,
         rather than yielding an empty stream that looks valid. A 2xx stream that
-        simply carries no events yet does not raise."""
+        simply carries no events yet does not raise.
+
+        An SSE stream that drops after it opened, or whose server cannot be reached
+        again, is opened again after a wait, with ``Last-Event-ID`` set to the last
+        ``id`` it sent, as HTML's EventSource does: the wait is the server's
+        ``retry`` or ``SSE_RETRY``, doubling to ``SSE_MAX_RETRY`` while attempts
+        fail. A 204 ends the stream; an error response raises as above."""
 
         # optional dep, kept local so the core imports without the extra
         import httpx  # noqa: PLC0415
 
         owner = getattr(target, "thing_id", None)
         headers, params, signers, cert = await self._prepare(owner, form)
-        if args:
-            params = {**params, **args}
-        url, merged_params = _merge_href_query(form.href, params)
+        url, merged_params = _merge_href_query(form.href, {**params, **(args or {})})
         check_url(url, block_private=False, what="SSE URL")
 
         # An SSE stream is long-lived, so there is no overall read timeout, but
@@ -699,35 +708,60 @@ class HttpBinding(AuthMixin):
         sse_timeout = httpx.Timeout(self._timeout, read=None)
 
         async def _stream() -> AsyncIterator[Any]:
+            nonlocal headers, params, merged_params, signers
+            last_id, retry = "", SSE_RETRY
+            wait = retry
             async with self._new_client(timeout=sse_timeout, cert=cert) as client:
                 # Same DNS-rebinding pin as _send: resolve+validate once, dial that
                 # IP, verify TLS against the hostname.
                 sni = self._pin(client, url, what="SSE URL") if self._block_private else None
-                req = client.build_request("GET", url, headers=headers, params=merged_params)
-                if sni is not None:
-                    req.extensions["sni_hostname"] = sni
-                await self._sign_request(signers, req)
-                resp = await client.send(req, stream=True)
-                # Fail loud on a denied or failed subscription (401/403/5xx):
-                # without this the stream would iterate to an empty end and look
-                # like a valid stream that never emits. A normally-empty 2xx
-                # stream is fine and must not raise. Read the (usually small)
-                # error body for the detail before closing the stream.
-                if resp.is_error:
-                    detail = ""
-                    with contextlib.suppress(Exception):
-                        detail = (await resp.aread()).decode("utf-8", "replace")[:200]
-                    await resp.aclose()
-                    raise TransportError("GET", url, status=resp.status_code, detail=detail)
-                try:
-                    async for line in resp.aiter_lines():
-                        if line.startswith("data:"):
-                            raw = line[5:].strip()
-                            try:
-                                yield _json.loads(raw)
-                            except ValueError:
-                                yield raw
-                finally:
-                    await resp.aclose()
+                while True:
+                    sent = {**headers, "Last-Event-ID": last_id} if last_id else headers
+                    req = client.build_request("GET", url, headers=sent, params=merged_params)
+                    if sni is not None:
+                        req.extensions["sni_hostname"] = sni
+                    await self._sign_request(signers, req)
+                    try:
+                        resp = await client.send(req, stream=True)
+                    except httpx.TransportError:
+                        await asyncio.sleep(wait)
+                        wait = min(wait * 2, SSE_MAX_RETRY)
+                        continue
+                    # Fail loud on a denied or failed subscription (401/403/5xx):
+                    # without this the stream would iterate to an empty end and look
+                    # like a valid stream that never emits. A normally-empty 2xx
+                    # stream is fine and must not raise. Read the (usually small)
+                    # error body for the detail before closing the stream.
+                    if resp.is_error:
+                        detail = ""
+                        with contextlib.suppress(Exception):
+                            detail = (await resp.aread()).decode("utf-8", "replace")[:200]
+                        await resp.aclose()
+                        raise TransportError("GET", url, status=resp.status_code, detail=detail)
+                    if resp.status_code == 204:
+                        await resp.aclose()
+                        return
+                    wait = retry
+                    try:
+                        async for line in resp.aiter_lines():
+                            field, colon, value = line.partition(":")
+                            value = value.removeprefix(" ")
+                            if field == "data" and colon:
+                                try:
+                                    yield _json.loads(value)
+                                except ValueError:
+                                    yield value.strip()
+                            elif field == "id" and "\0" not in value:
+                                last_id = value
+                            elif field == "retry" and value.isdigit():
+                                retry = wait = int(value) / 1000
+                    except httpx.TransportError:
+                        pass
+                    finally:
+                        await resp.aclose()
+                    await asyncio.sleep(wait)
+                    # Credentials may have been renewed while the stream was open.
+                    headers, params, signers, _ = await self._prepare(owner, form)
+                    merged_params = _merge_href_query(form.href, {**params, **(args or {})})[1]
 
         return _stream()

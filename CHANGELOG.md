@@ -5,6 +5,7 @@
 ### Fixed
 
 - An MCP tool advertises its action's output schema as `outputSchema` only when that schema describes an object and no approval can hold the call. Strict clients, Claude Code among them, refused the whole tool list when one action's output was an array, a string or a number.
+- An HTTP event stream over Server-Sent Events that drops after it opened, or whose server cannot be reached again, is opened again rather than ending, as HTML's EventSource does: after the server's `retry` wait (3 seconds until it sets one, doubling to 60 while attempts fail), with `Last-Event-ID` set to the last `id` it sent, and with credentials read afresh. A 204 ends the stream and an error response raises `TransportError`, as on the first request.
 
 ## 0.3.1 - 2026-11-29
 
