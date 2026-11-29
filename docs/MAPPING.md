@@ -69,7 +69,10 @@ template variables.
 
 **Description.** The tool's description is the action's `description`. The OpenAI
 function format defines no output field; an action's `output` schema is therefore
-appended to the description in the form `Returns: <schema>`.
+appended to the description in the form `Returns: <schema>`. An MCP tool also carries
+the `output` schema as its `outputSchema` when that schema describes an object, the
+action answers synchronously, and no approval can hold it: MCP's structured content
+is an object, and a held call answers with an approval envelope instead.
 
 The following action on `urn:svc:github`:
 

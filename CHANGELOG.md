@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- An MCP tool advertises its action's output schema as `outputSchema` only when that schema describes an object and no approval can hold the call. Strict clients, Claude Code among them, refused the whole tool list when one action's output was an array, a string or a number.
+
 ## 0.3.1 - 2026-11-29
 
 ### Fixed
