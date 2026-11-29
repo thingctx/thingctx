@@ -34,7 +34,7 @@ from pydantic import (
 from thingctx.models._base import Record
 from .terms import CONTEXT, ID_NAMESPACE, IDENTITY, NESTED, STATUS_IRI, TERMS, TYPES
 
-metamodel_version = "1.11.0"
+metamodel_version = "1.12.0"
 version = "None"
 
 
@@ -157,7 +157,7 @@ class Refusal(ConfiguredBaseModel):
     operation: Optional[str] = Field(default=None, description="""The action the caller asked for. Maps to the same term as acts_on_property.""")
     feature_of_interest: Optional[str] = Field(default=None, description="""The physical thing the record is about, for example a valve or a room.""")
     actor: Optional[str] = Field(default=None, description="""Who asked for the command. SOSA has no term for the requester, so this uses PROV-O.""")
-    status: Optional[RefusalStatus] = Field(default=RefusalStatus.refused, description="""A refusal's fixed disposition.""")
+    status: Optional[RefusalStatus] = Field(default=RefusalStatus("refused"), description="""A refusal's fixed disposition.""")
     reason: Optional[str] = Field(default=None, description="""The reason the gate gave for allowing or refusing.""")
     described_by: Optional[str] = Field(default=None, description="""The id of the Thing Description the gate judged this against.""")
     description_version: Optional[str] = Field(default=None, description="""The version of that Thing Description.""")
