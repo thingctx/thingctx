@@ -1,9 +1,10 @@
 # Changelog
 
-## Unreleased
+## 0.3.2 - 2026-11-29
 
 ### Fixed
 
+- A gateway answers a call that raises with `{"error": ..., "failed": true}` and logs the failure. Before, any failure other than a denial left the request unanswered, and the caller waited out its timeout.
 - An MCP tool advertises its action's output schema as `outputSchema` only when that schema describes an object and no approval can hold the call. Strict clients, Claude Code among them, refused the whole tool list when one action's output was an array, a string or a number.
 - An HTTP event stream over Server-Sent Events that drops after it opened, or whose server cannot be reached again, is opened again rather than ending, as HTML's EventSource does: after the server's `retry` wait (3 seconds until it sets one, doubling to 60 while attempts fail), with `Last-Event-ID` set to the last `id` it sent, and with credentials read afresh. A 204 ends the stream and an error response raises `TransportError`, as on the first request.
 - The MQTT client frees each connection's paho client as soon as the call that used it ends. A callback held the client in a reference cycle, so it lived until the next full garbage collection, and with it the socket pair paho keeps for its network thread; a process making many calls ran out of file descriptors and every new connection failed.
