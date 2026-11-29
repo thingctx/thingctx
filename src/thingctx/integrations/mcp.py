@@ -546,8 +546,11 @@ def build_mcp_server(
                     # A long-running action returns a status envelope, not its
                     # raw output, so only advertise outputSchema for a
                     # synchronous action (whose structuredContent matches it).
-                    if not client._is_async(action):
-                        output_schema = entry.get("output_schema") or None
+                    # MCP's outputSchema describes structuredContent, which is an
+                    # object, so a schema of any other type is not advertised.
+                    schema = entry.get("output_schema")
+                    if not client._is_async(action) and isinstance(schema, dict):
+                        output_schema = schema if schema.get("type") == "object" else None
             elif entry["kind"] in ("property.set", "action.cancel"):
                 ann = types.ToolAnnotations(
                     readOnlyHint=False, idempotentHint=True, destructiveHint=False
