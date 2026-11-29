@@ -17,12 +17,15 @@ Skipped when ``mosquitto``/``mosquitto_passwd`` or ``paho-mqtt`` are absent.
 from __future__ import annotations
 
 import asyncio
+import gc
 import shutil
 import socket
 import subprocess
 import time
+import weakref
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 
 import pytest
 
@@ -155,3 +158,32 @@ async def test_wrong_password_is_rejected_by_broker(broker):
     except Exception:
         pass
     assert not connected
+
+
+async def test_a_finished_call_frees_its_client_without_waiting_for_a_collection(broker):
+    """A paho client holds a socket pair for its network thread, closed only when the
+    client is freed. A client kept alive by a reference cycle until the next full
+    collection keeps two descriptors open, and a busy process runs out of them."""
+    port = broker
+    made: list[weakref.ref[Any]] = []
+
+    def factory() -> Any:
+        client = _new_client()
+        made.append(weakref.ref(client))
+        return client
+
+    thing = parse_thing(_td(port, "tc/pump/do"))
+    inv = MqttBinding(
+        credentials={"urn:dev:pump": {"username": USER, "password": PASSWORD}},
+        client_factory=factory,
+    ).with_security(thing)
+    action = SimpleNamespace(thing_id="urn:dev:pump", name="do", output_schema=None)
+    form = SimpleNamespace(href=f"mqtt://127.0.0.1:{port}/tc/pump/do", raw={})
+    gc.disable()
+    try:
+        for _ in range(3):
+            await asyncio.wait_for(inv.invoke(action, form, {"speed": 7}), timeout=5)
+        assert len(made) == 3
+        assert [ref() for ref in made] == [None, None, None]
+    finally:
+        gc.enable()

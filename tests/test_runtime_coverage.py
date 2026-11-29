@@ -225,3 +225,66 @@ def test_strict_validation_raises_on_bad_td():
     }
     with pytest.raises(TDValidationError):
         ThingClient(tds=[td], bindings=[LocalBinding(PumpDevice())], validate="strict")
+
+
+async def test_mcp_advertises_only_an_object_output_schema():
+    pytest.importorskip("mcp")
+    from mcp.shared.memory import create_connected_server_and_client_session as connect
+
+    from thingctx import LocalBinding, ThingClient
+    from thingctx.integrations.mcp import build_mcp_server
+
+    td = {
+        "@context": "https://www.w3.org/2022/wot/td/v1.1",
+        "id": "urn:demo:shelf",
+        "title": "Shelf",
+        "securityDefinitions": {"nosec_sc": {"scheme": "nosec"}},
+        "security": ["nosec_sc"],
+        "actions": {
+            "count": {"output": {"type": "integer"}, "forms": [{"href": "local://count"}]},
+            "items": {"output": {"type": "array"}, "forms": [{"href": "local://items"}]},
+            "summary": {"output": {"type": "object"}, "forms": [{"href": "local://summary"}]},
+        },
+    }
+    binding = LocalBinding({"count": lambda: 3, "items": list, "summary": dict})
+    client = ThingClient(tds=[td], bindings=[binding])
+    server = build_mcp_server(client, approve_when="never", tool_mode="flat")
+    async with connect(server) as s:
+        tools = {t.name: t for t in (await s.list_tools()).tools}
+    assert tools["shelf__count"].outputSchema is None
+    assert tools["shelf__items"].outputSchema is None
+    assert tools["shelf__summary"].outputSchema == {"type": "object"}
+
+
+async def test_mcp_advertises_no_output_schema_for_a_call_the_gate_can_hold():
+    pytest.importorskip("mcp")
+    from mcp.shared.memory import create_connected_server_and_client_session as connect
+
+    from thingctx import LocalBinding, ThingClient
+    from thingctx.integrations.mcp import build_mcp_server
+
+    td = {
+        "@context": "https://www.w3.org/2022/wot/td/v1.1",
+        "id": "urn:demo:vault",
+        "title": "Vault",
+        "securityDefinitions": {"nosec_sc": {"scheme": "nosec"}},
+        "security": ["nosec_sc"],
+        "actions": {
+            "peek": {
+                "output": {"type": "object"},
+                "safe": True,
+                "forms": [{"href": "local://peek"}],
+            },
+            "wipe": {
+                "@type": "tc:Destructive",
+                "output": {"type": "object"},
+                "forms": [{"href": "local://wipe"}],
+            },
+        },
+    }
+    client = ThingClient(tds=[td], bindings=[LocalBinding({"peek": dict, "wipe": dict})])
+    server = build_mcp_server(client, approve_when="declared", tool_mode="flat")
+    async with connect(server) as s:
+        tools = {t.name: t for t in (await s.list_tools()).tools}
+    assert tools["vault__peek"].outputSchema == {"type": "object"}
+    assert tools["vault__wipe"].outputSchema is None

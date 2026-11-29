@@ -10,6 +10,7 @@ in a worker thread, never on the event loop. Heavy dependencies (``av``,
 from __future__ import annotations
 
 import contextlib
+import errno
 import fractions
 import logging
 import os
@@ -80,6 +81,29 @@ def _looks_direct(url: str) -> bool:
     return p.path.lower().endswith(_DIRECT_MEDIA_EXTS)
 
 
+def _open_media(av: Any, url: str, av_options: dict[str, Any], **kwargs: Any) -> Any:
+    """``av.open`` for one media source or target, with the RTSP transport settled.
+
+    RTSP prefers TCP interleaving, which avoids UDP packet loss on most networks. A
+    server that refuses the TCP offer with 461 Unsupported Transport (RFC 2326,
+    section 11.3.12), which FFmpeg reports as ``EPROTONOSUPPORT``, gets one more open
+    over UDP. A transport the caller chose is used as given, and RTSPS stays on TCP,
+    since over UDP the media would travel outside the TLS channel.
+    """
+    scheme = urlparse(url).scheme
+    if scheme not in ("rtsp", "rtsps") or "rtsp_transport" in av_options:
+        return av.open(url, options=av_options, **kwargs)
+    tcp = {**av_options, "rtsp_transport": "tcp"}
+    if scheme == "rtsps":
+        return av.open(url, options=tcp, **kwargs)
+    try:
+        return av.open(url, options=tcp, **kwargs)
+    except OSError as exc:
+        if exc.errno != errno.EPROTONOSUPPORT:
+            raise
+    return av.open(url, options={**av_options, "rtsp_transport": "udp"}, **kwargs)
+
+
 class _RedactingHandler(logging.Handler):
     """Redacts credentials from a record in place. Attached to the ``libav``
     logger, its ``handle()`` runs during propagation, before the host app's root
@@ -140,12 +164,9 @@ class PyAVBackend:
             # query, TLS). All credential-to-engine logic lives in the applier.
             url, extra = av_auth_options(plan, url)
             av_options.update(extra)
-        if urlparse(url).scheme in ("rtsp", "rtsps"):
-            # TCP interleaving avoids UDP packet loss on most networks.
-            av_options.setdefault("rtsp_transport", "tcp")
 
         track = options.get("track", "video")
-        container = av.open(url, options=av_options, timeout=options.get("timeout"))
+        container = _open_media(av, url, av_options, timeout=options.get("timeout"))
         # Seek-resume (opt in, seekable sources only): after a transient failure
         # the binding may re-open and ask to continue near the last pts. A live
         # source cannot seek its edge, so a failed seek falls through to a gap.
@@ -238,14 +259,12 @@ class PyAVBackend:
         if plan is not None:
             target, extra = av_auth_options(plan, target)
             av_options.update(extra)
-        if urlparse(target).scheme in ("rtsp", "rtsps"):
-            av_options.setdefault("rtsp_transport", "tcp")
 
         fmt = options.get("format") or _output_format(target)
         # A network ingest target that accepts the connection but never drains can
         # wedge the writer; the same timeout that bounds a read bounds the open.
-        container = av.open(
-            target, mode="w", format=fmt, options=av_options, timeout=options.get("timeout")
+        container = _open_media(
+            av, target, av_options, mode="w", format=fmt, timeout=options.get("timeout")
         )
         vstate: dict = {"stream": None, "count": 0, "last_pts": None}
         astate: dict = {"stream": None, "resampler": None, "fifo": None, "samples": 0}
@@ -550,9 +569,7 @@ class PyAVBackend:
                 hdr = _headers_to_ffmpeg(headers)
                 if hdr is not None:
                     in_options["headers"] = hdr
-                if urlparse(url).scheme in ("rtsp", "rtsps"):
-                    in_options.setdefault("rtsp_transport", "tcp")
-                inp = av.open(url, options=in_options, timeout=options.get("timeout"))
+                inp = _open_media(av, url, in_options, timeout=options.get("timeout"))
                 inputs.append(inp)
                 wanted = [
                     s

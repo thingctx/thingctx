@@ -61,6 +61,7 @@ from thingctx.integrations.connect import (
 from thingctx.registry import from_args
 from thingctx.runtime import ThingClient, to_text
 from thingctx.thing import TOOL_SEP, _tool_name, _tool_slug, parse_thing, thing_slug
+from thingctx.trust import _action_reason
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
@@ -546,8 +547,14 @@ def build_mcp_server(
                     # A long-running action returns a status envelope, not its
                     # raw output, so only advertise outputSchema for a
                     # synchronous action (whose structuredContent matches it).
-                    if not client._is_async(action):
-                        output_schema = entry.get("output_schema") or None
+                    # MCP's outputSchema describes structuredContent, which is an
+                    # object, so a schema of any other type is not advertised; nor is
+                    # one for a call the approval gate can hold, which answers with an
+                    # approval envelope instead of the output.
+                    schema = entry.get("output_schema")
+                    gated = _action_reason(action, client._approve_when) is not None
+                    if not client._is_async(action) and not gated and isinstance(schema, dict):
+                        output_schema = schema if schema.get("type") == "object" else None
             elif entry["kind"] in ("property.set", "action.cancel"):
                 ann = types.ToolAnnotations(
                     readOnlyHint=False, idempotentHint=True, destructiveHint=False
