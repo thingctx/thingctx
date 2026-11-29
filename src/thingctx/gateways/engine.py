@@ -28,12 +28,15 @@ the engine.
 
 from __future__ import annotations
 
+import logging
 from typing import Any, Protocol, runtime_checkable
 
 from thingctx.authz import AuthorizationDenied
 from thingctx.authz.pdp import AccessRequest
 from thingctx.runtime import ThingClient
 from thingctx.thing import TOOL_SEP, thing_slug
+
+_log = logging.getLogger("thingctx.gateway")
 
 # The five neutral WoT operations the engine routes. A driver maps these to its
 # own wire; the engine never names a transport packet.
@@ -332,6 +335,12 @@ class Gateway:
                 result = {"error": f"engine cannot dispatch op {op!r}"}
         except AuthorizationDenied as denied:
             return {"error": f"authorization denied: {denied.reason}", "denied": True}
+        except Exception as exc:
+            # The caller waits on the reply, so a call that fails is still answered;
+            # left to the driver, the request would end unanswered and the caller
+            # would wait out its timeout.
+            _log.warning("gateway: %s failed: %s", tool, exc)
+            return {"error": str(exc) or type(exc).__name__, "failed": True}
         # A reply-bearing op on a pub/sub-only driver is an explicit error, never a
         # silent flatten: the driver told us it has no reply channel.
         if op in (INVOKE, READ, OBSERVE, WRITE) and not self.can_reply:

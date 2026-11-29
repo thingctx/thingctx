@@ -261,3 +261,16 @@ async def test_bus_authz_allows_granted_read_denies_ungranted_write():
     # device untouched: still 1200
     assert await gw.dispatch(ServeRequest("pump", "rpm", READ)) == 1200
     await gw.client.aclose()
+
+
+@pytest.mark.asyncio
+async def test_a_call_that_raises_is_answered_with_an_error():
+    class Broken(Pump):
+        def stop(self):
+            raise RuntimeError("no stored refresh token")
+
+    gw = Gateway(_client(Broken()), MqttGatewayBinding("bus:1883"))
+    result = await gw.dispatch(ServeRequest("pump", "stop", INVOKE, {}))
+    assert result == {"error": "no stored refresh token", "failed": True}
+    assert await gw.dispatch(ServeRequest("pump", "rpm", READ)) == 1200
+    await gw.client.aclose()
