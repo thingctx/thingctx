@@ -72,7 +72,14 @@
                     "type": "string"
                 },
                 "outcome": {
-                    "$ref": "#/$defs/ActuationOutcome",
+                    "anyOf": [
+                        {
+                            "$ref": "#/$defs/ActuationOutcome"
+                        },
+                        {
+                            "type": "null"
+                        }
+                    ],
                     "description": "How an actuation ended. Unset while it is still running."
                 },
                 "phenomenon_time": {
@@ -305,7 +312,14 @@
                     ]
                 },
                 "status": {
-                    "$ref": "#/$defs/RefusalStatus",
+                    "anyOf": [
+                        {
+                            "$ref": "#/$defs/RefusalStatus"
+                        },
+                        {
+                            "type": "null"
+                        }
+                    ],
                     "description": "A refusal's fixed disposition."
                 }
             },
@@ -327,7 +341,7 @@
     "$id": "https://thingctx.com/schema/records",
     "$schema": "https://json-schema.org/draft/2019-09/schema",
     "additionalProperties": true,
-    "metamodel_version": "1.11.0",
+    "metamodel_version": "1.12.0",
     "title": "thingctx-records",
     "type": "object",
     "version": null
