@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import json
 import urllib.error
 import urllib.request
 
@@ -48,6 +49,36 @@ def test_lint_unreachable_url_reports_read_error(monkeypatch):
     message = _exit_message(["lint", source])
 
     assert message == f"cannot read Thing Description {source}: <urlopen error connection refused>"
+
+
+def test_auth_login_missing_config_names_the_cli_flags():
+    message = _exit_message(["auth", "login"])
+
+    assert message == "missing required config: --authorization-url, --token-url, --client-id"
+
+
+def test_auth_login_missing_config_names_only_the_flags_still_missing(tmp_path):
+    td = tmp_path / "service.td.json"
+    td.write_text(
+        json.dumps(
+            {
+                "id": "urn:thingctx:service",
+                "securityDefinitions": {
+                    "oauth": {
+                        "scheme": "oauth2",
+                        "flow": "code",
+                        "authorization": "https://issuer.example/authorize",
+                        "token": "https://issuer.example/token",
+                    }
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    message = _exit_message(["auth", "login", "--td", str(td)])
+
+    assert message == "missing required config: --client-id"
 
 
 def test_import_openapi_missing_file_reports_read_error(tmp_path):
