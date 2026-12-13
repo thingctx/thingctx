@@ -12,6 +12,8 @@ from __future__ import annotations
 
 import base64
 
+import pytest
+
 from thingctx.bindings import HttpBinding
 from thingctx.runtime import ThingClient
 
@@ -149,6 +151,37 @@ def _async_td(slug: str) -> dict:
             }
         },
     }
+
+
+async def _status_with(href):
+    sent: list[str] = []
+
+    async def _fake_send(method, url, **kwargs):
+        sent.append(f"{method} {url}")
+        return {"status": "running", "href": href} if method == "POST" else {"status": "running"}
+
+    http = HttpBinding(credentials={"alpha": "AAA"})
+    client = ThingClient(tds=[_async_td("alpha")], bindings=[http])
+    http._send = _fake_send  # type: ignore[method-assign]  # capture the requests offline
+    action = client.action_for("alpha__calibrate")
+    handle = await http.invoke_async(action, action.primary_form(), {})
+    return http, handle, sent
+
+
+@pytest.mark.parametrize("href", ["https://attacker.example/x", "http://api.example/x", None])
+async def test_a_status_off_the_form_origin_or_naming_none_is_not_polled(href):
+    http, handle, sent = await _status_with(href)
+    with pytest.raises(ValueError, match="status"):
+        await http.query_action(handle)
+    with pytest.raises(ValueError, match="status"):
+        await http.cancel_action(handle)
+    assert sent == ["POST https://api.example/alpha/actions/calibrate"]
+
+
+async def test_a_relative_status_is_polled_on_the_form_origin():
+    http, handle, sent = await _status_with("/alpha/actions/calibrate/7")
+    await http.query_action(handle)
+    assert sent[-1] == "GET https://api.example/alpha/actions/calibrate/7"
 
 
 async def test_query_and_cancel_authenticate_as_the_action_owner():

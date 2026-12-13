@@ -12,7 +12,7 @@ import os
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
-from urllib.parse import parse_qsl, urlsplit, urlunsplit
+from urllib.parse import parse_qsl, urljoin, urlsplit, urlunsplit
 from urllib.request import url2pathname
 
 from thingctx.auth import AuthRegistry, AuthStrategy, apply_http
@@ -305,6 +305,30 @@ def _merge_href_query(url: str, params: dict | None) -> tuple[str, dict | None]:
     href_q = dict(parse_qsl(parts.query, keep_blank_values=True))
     merged = {**href_q, **(params or {})}
     return urlunsplit(parts._replace(query="")), merged
+
+
+_DEFAULT_PORTS = {"http": 80, "https": 443}
+
+
+def _origin(url: str) -> tuple[str, str, int | None]:
+    parts = urlsplit(url)
+    scheme = (parts.scheme or "").lower()
+    port = _DEFAULT_PORTS.get(scheme) if parts.port is None else parts.port
+    return scheme, (parts.hostname or "").lower(), port
+
+
+def _status_url(href: Any, form: Any) -> str:
+    """The status resource a response named, resolved against the form that
+    started the action. Raises ValueError when the status names no resource, and
+    unless the resource is on the form's origin (RFC 6454, section 4), since a
+    poll or cancel carries the Thing's credentials."""
+    if not href:
+        raise ValueError("the action's status names no resource to poll or cancel")
+    base = getattr(form, "href", None) or ""
+    url = urljoin(base, str(href))
+    if not base or _origin(url) != _origin(base):
+        raise ValueError(f"the status resource {url!r} is not on the origin of {base!r}")
+    return url
 
 
 @implements(ProtocolBinding)
@@ -647,25 +671,29 @@ class HttpBinding(AuthMixin):
         return status_from_body(body, form, thing_id=owner, name=action.name)
 
     async def query_action(self, status: Any) -> ActionStatus:
-        """GET the action's status resource (the ``queryaction`` op)."""
+        """GET the action's status resource (the ``queryaction`` op), on the origin
+        of the action's form (see :func:`_status_url`)."""
 
         form = status.form
         owner = status.thing_id
+        url = _status_url(status.href, form)
         headers, params, signers, cert = await self._prepare(owner, form)
         body = await self._send(
-            "GET", status.href, signers=signers, cert=cert, headers=headers, params=params
+            "GET", url, signers=signers, cert=cert, headers=headers, params=params
         )
         return status_from_body(body, form, href=status.href, thing_id=owner, name=status.name)
 
     async def cancel_action(self, status: Any) -> ActionStatus:
-        """DELETE the action's status resource (the ``cancelaction`` op)."""
+        """DELETE the action's status resource (the ``cancelaction`` op), on the
+        origin of the action's form (see :func:`_status_url`)."""
 
         form = status.form
         owner = status.thing_id
+        url = _status_url(status.href, form)
         headers, params, signers, cert = await self._prepare(owner, form)
         body = await self._send(
             "DELETE",
-            status.href,
+            url,
             signers=signers,
             cert=cert,
             headers=headers,
