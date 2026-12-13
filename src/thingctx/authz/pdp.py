@@ -28,6 +28,7 @@ from dataclasses import dataclass, field
 from typing import Any, Protocol, runtime_checkable
 
 from thingctx.authz.vocabulary import GrantTuple
+from thingctx.thing import names_position
 
 # A grant is a set of (thing, affordance, op) tuples, where affordance and op may
 # be the "*" wildcard; the PDP expands wildcards against the vocabulary. A fourth
@@ -124,8 +125,10 @@ class AccessRequest:
 
     ``arguments`` is what a limited grant checks: the action input with the TD's
     const and default values filled (a scalar input bare) for ``invokeaction``,
-    the value for ``writeproperty``, None otherwise. It takes no part in equality
-    or the hash.
+    the value for ``writeproperty``, None otherwise. ``undeclared`` holds the
+    position of each member of ``arguments`` the TD does not declare, which a
+    limited grant permits only where its own schema names it. Neither takes part
+    in equality or the hash.
     """
 
     thing_id: str
@@ -133,6 +136,7 @@ class AccessRequest:
     op: str
     form_scheme: str | None = None
     arguments: Any = field(default=None, compare=False)
+    undeclared: tuple[tuple[str | int, ...], ...] = field(default=(), compare=False)
 
 
 @dataclass(frozen=True)
@@ -372,7 +376,7 @@ class PolicyDecisionPoint:
         limits = sorted(g[3] for g in covering if len(g) == 4)
         if len(limits) < len(covering):
             return Decision(permit=True)
-        return _within(target, limits, request.arguments)
+        return _within(target, limits, request.arguments, request.undeclared)
 
     def _covering(self, target: GrantTuple, grant: GrantSet) -> list[tuple[str, ...]]:
         """The grants in ``grant`` that cover ``target``, honoring ``*`` wildcards.
@@ -389,11 +393,19 @@ class PolicyDecisionPoint:
         ]
 
 
-def _within(target: GrantTuple, limits: list[str], arguments: Any) -> Decision:
-    """Permit iff ``arguments`` validate against at least one of ``limits``;
-    otherwise deny naming the first violation of the first schema. Fails closed
-    when there are no arguments to check, when they hold a number that is not
-    finite, when no validator is installed, and when a schema cannot be applied."""
+def _within(
+    target: GrantTuple,
+    limits: list[str],
+    arguments: Any,
+    undeclared: tuple[tuple[str | int, ...], ...] = (),
+) -> Decision:
+    """Permit iff ``arguments`` validate against at least one of ``limits`` that
+    also names every ``undeclared`` member; otherwise deny naming the first
+    violation of the first schema. A member neither the TD nor the limit names
+    is denied: a schema ignores a name it does not list, and a device may still
+    act on it. Fails closed when there are no arguments to check, when they hold
+    a number that is not finite, when no validator is installed, and when a
+    schema cannot be applied."""
     if arguments is None:
         return Decision(permit=False, reason=f"the grant for {target} limits arguments; none given")
     try:
@@ -423,9 +435,20 @@ def _within(target: GrantTuple, limits: list[str], arguments: Any) -> Decision:
             permit=False,
             reason=f"the grant for {target} limits arguments with a schema that fails: {error}",
         )
-    errors = [error for error in checked if error is not None]
-    if len(errors) < len(checked):
+    named = [all(names_position(s, at) for at in undeclared) for s in schemas]
+    if any(error is None and ok for error, ok in zip(checked, named, strict=True)):
         return Decision(permit=True)
+    errors = [error for error in checked if error is not None]
+    if not errors:
+        at = next(at for at in undeclared if not all(names_position(s, at) for s in schemas))
+        where = ".".join(str(part) for part in at)
+        return Decision(
+            permit=False,
+            reason=(
+                f"arguments outside the grant's limits for {target}: {where} is declared "
+                "by neither the Thing Description nor the limit"
+            ),
+        )
     first = errors[0]
     where = ".".join(str(part) for part in first.absolute_path)
     return Decision(

@@ -77,6 +77,8 @@ def to_authzen_request(identity: Any, request: AccessRequest) -> dict:
     context: dict[str, Any] = {}
     if request.form_scheme is not None:
         context["form_scheme"] = request.form_scheme
+    if request.undeclared:
+        context["undeclared"] = [list(position) for position in request.undeclared]
     body: dict[str, Any] = {"subject": subject, "action": action, "resource": resource}
     if context:
         body["context"] = context

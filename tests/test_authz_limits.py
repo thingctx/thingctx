@@ -70,9 +70,12 @@ def _pdp(*grants: tuple[str, ...]) -> PolicyDecisionPoint:
     )
 
 
-async def _decide(pdp: PolicyDecisionPoint, op: tuple[str, str, str], arguments=None):
+async def _decide(
+    pdp: PolicyDecisionPoint, op: tuple[str, str, str], arguments=None, undeclared=()
+):
     thing, affordance, name = op
-    request = AccessRequest(thing, affordance, name, arguments=arguments)
+    undeclared = tuple(undeclared)
+    request = AccessRequest(thing, affordance, name, arguments=arguments, undeclared=undeclared)
     return await pdp.decide({"roles": ["operator"]}, request)
 
 
@@ -282,3 +285,31 @@ async def test_the_td_schema_refuses_a_string_before_the_limit_check() -> None:
     assert out == {"error": "invalid input", "tool": "arm__move_to", "reason": reason}
     assert moves == []
     assert (seen[-1].permitted, seen[-1].reason) == (False, f"invalid input: {reason}")
+
+
+async def test_a_name_the_td_does_not_declare_is_refused_under_a_limit() -> None:
+    moves: list = []
+    client = _client(moves, [])
+    with pytest.raises(AuthorizationDenied, match=r"SPEED is declared by neither"):
+        await client.invoke("arm__move_to", {"target": {"x": 0.1, "y": 0.1}, "SPEED": 2.0})
+    with pytest.raises(AuthorizationDenied, match=r"target\.X is declared by neither"):
+        await client.invoke("arm__move_to", {"target": {"x": 0.1, "y": 0.1, "X": 0.9}})
+    assert moves == []
+
+
+async def test_a_limit_that_names_an_undeclared_member_permits_it() -> None:
+    wide = {**BOX, "properties": {**BOX["properties"], "tag": {"type": "string"}}}
+    args = {"target": {"x": 0.1, "y": 0.1}, "speed": 0.2, "tag": "a"}
+    assert (await _decide(_pdp(limited(*MOVE, wide)), MOVE, args, [("tag",)])).permit
+    assert not (await _decide(_pdp(limited(*MOVE, BOX)), MOVE, args, [("tag",)])).permit
+
+
+async def test_an_unlimited_grant_still_permits_an_undeclared_name() -> None:
+    args = {"target": {"x": 0.1, "y": 0.1}, "speed": 0.2, "tag": "a"}
+    assert (await _decide(_pdp(MOVE), MOVE, args, [("tag",)])).permit
+
+
+def test_the_authzen_request_carries_the_undeclared_positions() -> None:
+    request = AccessRequest(*MOVE, arguments={"a": 1}, undeclared=(("a",),))
+    body = to_authzen_request({"sub": "op"}, request)
+    assert body["context"]["undeclared"] == [["a"]]
