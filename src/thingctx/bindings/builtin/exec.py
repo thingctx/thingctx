@@ -84,6 +84,44 @@ def _is_interpreter(program: str) -> bool:
     return base in _INTERPRETERS or bool(_VERSIONED_INTERPRETER.match(base))
 
 
+# A negative number a schema of that type accepts, written as str() writes it.
+_TYPED_NUMBERS = {
+    "integer": re.compile(r"-[0-9]+"),
+    "number": re.compile(r"-(?:[0-9]+\.?[0-9]*|\.[0-9]+)(?:[eE][-+]?[0-9]+)?"),
+}
+
+
+def _typed_number(written: str, arg: str, properties: dict[str, Any]) -> bool:
+    """Whether ``arg`` is a negative number that fills its whole token from one
+    argument whose schema allows only numbers: every type it names is
+    ``number``, ``integer`` or ``null``, with no ``anyOf`` or ``oneOf`` that
+    could let a string in."""
+    var = _VAR.fullmatch(written)
+    schema = properties.get(var.group(1)) if var else None
+    if not isinstance(schema, dict) or "anyOf" in schema or "oneOf" in schema:
+        return False
+    kind = schema.get("type")
+    kinds = kind if isinstance(kind, list) else [kind]
+    if not kinds or not all(k in _TYPED_NUMBERS or k == "null" for k in kinds):
+        return False
+    return any(k in _TYPED_NUMBERS and _TYPED_NUMBERS[k].fullmatch(arg) for k in kinds)
+
+
+def _option_value(template: list[str], argv: list[str], properties: dict[str, Any]) -> str | None:
+    """The first filled argument the program could read as an option: one that
+    starts with ``-`` where its template token did not, unless it is a bare ``-``
+    or a number the input schema types as one, ahead of any literal ``--`` in the
+    template."""
+    for written, arg in zip(template, argv, strict=True):
+        if written == "--":
+            return None
+        if arg[:1] != "-" or arg == "-" or written.startswith("-"):
+            continue
+        if not _typed_number(written, arg, properties):
+            return arg
+    return None
+
+
 # A minimal environment for spawned programs: enough to find and run a binary,
 # without leaking the parent's secrets (API keys, cloud creds) to it.
 _SAFE_ENV_KEYS = ("PATH", "HOME", "LANG", "LC_ALL", "LC_CTYPE", "TMPDIR", "TZ", "SystemRoot")
@@ -179,10 +217,19 @@ class ExecBinding:
 
             return _VAR.sub(sub, token)
 
-        argv = [_fill(str(tok)) for tok in command]
+        template = [str(tok) for tok in command]
+        argv = [_fill(tok) for tok in template]
         if missing:
             names = ", ".join(sorted(set(missing)))
             return {"error": f"missing argument(s) for {action.name}: {names}"}
+        schema = getattr(action, "input_schema", None) or {}
+        properties = schema.get("properties") if isinstance(schema, dict) else None
+        option = _option_value(template, argv, properties if isinstance(properties, dict) else {})
+        if option is not None:
+            return {
+                "error": f"invalid argument for {action.name}: {option!r} starts with '-', "
+                "so the program would read it as an option"
+            }
 
         program = argv[0]
         denied = self._permitted(argv)
