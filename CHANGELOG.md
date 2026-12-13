@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.3.3 - Unreleased
+
+### Security
+
+- The MQTT gateway ignores a request the broker delivers as retained, and logs it. A request published with the retain flag stayed on the broker and was served again at every gateway start and every reconnect, running the action with no new request.
+
 ## 0.3.2 - 2026-11-29
 
 ### Fixed
