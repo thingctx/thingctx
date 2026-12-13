@@ -4,6 +4,7 @@
 
 ### Security
 
+- A SOSA record's `as_jsonld()` publishes an object or array result as a JSON literal (`"@type": "@json"`) and declares JSON-LD 1.1. Before, such a result was written as a node, so keys such as `@id` or `prov:wasAssociatedWith` in a call's arguments or a device's reply became statements in the published graph.
 - A grant built with `limited()` refuses an argument name the Thing Description does not declare at its position unless the limit's own schema names it there. Before, neither check refused such a name and it reached the device, so a caller limited to `{"rpm": 500}` at most could send `{"RPM": 2000}` to a device that reads keys without regard to case. An AuthZEN decision point receives those names as `context.undeclared`.
 - The exec binding refuses a call argument that fills a command token and starts with `-`, since the program would read it as an option; with `ssh`, `-oProxyCommand=...` runs a local command. A bare `-`, a negative number the action's input schema types as `number` or `integer`, and any value after a literal `--` in the command still pass. Before, only an allowlisted interpreter refused such a value.
 - The MQTT gateway ignores a request the broker delivers as retained, and logs it. A request published with the retain flag stayed on the broker and was served again at every gateway start and every reconnect, running the action with no new request.

@@ -13,7 +13,7 @@ from __future__ import annotations
 import json
 import uuid
 from datetime import datetime, timezone
-from typing import Any, ClassVar
+from typing import Any, ClassVar, get_args
 
 from pydantic import BaseModel, ConfigDict, model_validator
 
@@ -151,6 +151,14 @@ class Record(BaseModel):
             value = row[name]
             if value is None or value == []:
                 continue
+            if isinstance(value, dict | list) and _holds_any_json(type(self), name):
+                # A JSON literal (JSON-LD 1.1, section 4.2.2): an object or array in a
+                # field that holds any JSON value stays a value, so a key in it that
+                # reads as a keyword or a prefixed term never becomes a triple.
+                value = {"@value": value, "@type": "@json"}
+                # @json needs JSON-LD 1.1 processing; a 1.0 processor then refuses
+                # the document rather than misread the value.
+                doc["@context"]["@version"] = 1.1
             doc[term] = value
 
         node = self._nested(kind, row)
@@ -176,3 +184,10 @@ class Record(BaseModel):
 
 def _now() -> datetime:
     return datetime.now(timezone.utc)
+
+
+def _holds_any_json(model: type[BaseModel], name: str) -> bool:
+    """True if field ``name`` of ``model`` takes any JSON value, as a reading or an
+    actuation's value does, rather than a value of one declared type."""
+    annotation = model.model_fields[name].annotation
+    return annotation is Any or Any in get_args(annotation)
