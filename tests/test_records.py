@@ -111,3 +111,13 @@ def test_an_unknown_field_is_absent_rather_than_null() -> None:
     doc = Observation(result=1, observed_property="count", result_time=_WHEN).as_jsonld()
     assert "sosa:hasFeatureOfInterest" not in doc
     assert "dcat:accessURL" not in doc
+
+
+def test_an_object_or_array_result_is_published_as_a_json_literal() -> None:
+    forged = {"@id": "urn:uuid:other", "prov:wasAssociatedWith": "urn:agent:mallory"}
+    doc = Observation(result=forged, observed_property="count", result_time=_WHEN).as_jsonld()
+    assert doc["sosa:hasSimpleResult"] == {"@value": forged, "@type": "@json"}
+    assert doc["@context"]["@version"] == 1.1
+    listed = Observation(result=[forged], observed_property="count", result_time=_WHEN)
+    assert listed.as_jsonld()["sosa:hasSimpleResult"]["@type"] == "@json"
+    assert CONTEXT.get("@version") is None
