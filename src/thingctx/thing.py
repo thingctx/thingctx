@@ -16,6 +16,7 @@ import copy
 import json
 import math
 import re
+from collections.abc import Collection
 from dataclasses import dataclass, field, replace
 from typing import Any
 from urllib.parse import quote, urljoin, urlparse
@@ -794,6 +795,101 @@ def _is_type(value: Any, name: Any) -> bool:
         "array": isinstance(value, list),
     }
     return checks.get(name, True) if isinstance(name, str) else True
+
+
+Position = tuple[str | int, ...]
+
+
+def undeclared_names(schema: Any, value: Any, top: Collection[str] = ()) -> list[Position]:
+    """The position in ``value`` of each object member ``schema`` does not
+    declare, at any depth. A ``properties`` map names its members, in the schema
+    or any of its ``allOf``, ``anyOf`` or ``oneOf`` branches; ``const`` and
+    ``enum`` declare everything beneath a matching value; an array's items are
+    read by ``prefixItems`` or ``items``. The names in ``top`` (the URI
+    variables) are declared at the top."""
+    found: list[Position] = []
+    _undeclared(schema, value, (), found, frozenset(top))
+    return found
+
+
+def _undeclared(
+    schema: Any, value: Any, at: Position, found: list[Position], top: frozenset[str]
+) -> None:
+    parts = _parts(schema)
+    for part in parts:
+        if "const" in part and _same(value, part["const"]):
+            return
+        if isinstance(part.get("enum"), list) and any(_same(value, e) for e in part["enum"]):
+            return
+    if isinstance(value, dict):
+        for name, item in value.items():
+            subs = [
+                p["properties"][name]
+                for p in parts
+                if isinstance(p.get("properties"), dict) and name in p["properties"]
+            ]
+            if subs:
+                _undeclared({"allOf": subs}, item, (*at, name), found, frozenset())
+            elif not (not at and name in top):
+                found.append((*at, name))
+    elif isinstance(value, list):
+        for i, item in enumerate(value):
+            _undeclared(_item_schema(parts, i), item, (*at, i), found, frozenset())
+
+
+def _parts(schema: Any) -> list[dict[str, Any]]:
+    """``schema`` and every ``allOf``, ``anyOf`` and ``oneOf`` branch beneath it."""
+    if not isinstance(schema, dict):
+        return []
+    parts = [schema]
+    for key in ("allOf", "anyOf", "oneOf"):
+        branches = schema.get(key)
+        if isinstance(branches, list):
+            for branch in branches:
+                parts += _parts(branch)
+    return parts
+
+
+def _item_schema(parts: list[dict[str, Any]], i: int) -> dict[str, Any]:
+    """The schema of item ``i`` of an array the ``parts`` describe, or ``{}``."""
+    for part in parts:
+        listed = part.get("prefixItems")
+        if isinstance(listed, list) and i < len(listed) and isinstance(listed[i], dict):
+            return dict(listed[i])
+        items = part.get("items")
+        if isinstance(items, dict):
+            return dict(items)
+    return {}
+
+
+def names_position(schema: Any, position: Position) -> bool:
+    """True when ``schema`` names the member at ``position``: each name on the way
+    has a schema of its own from ``properties``, a ``patternProperties`` pattern it
+    matches, or ``additionalProperties`` (JSON Schema 2020-12, section 10.3.2), in
+    the schema or one of its ``allOf``, ``anyOf`` or ``oneOf`` branches, and each
+    index has an item schema."""
+    nodes: list[Any] = [schema]
+    for step in position:
+        found: list[Any] = []
+        for part in (p for node in nodes for p in _parts(node)):
+            if isinstance(step, int):
+                item = _item_schema([part], step)
+                if item:
+                    found.append(item)
+                continue
+            props = part.get("properties")
+            if isinstance(props, dict) and step in props:
+                found.append(props[step])
+            patterns = part.get("patternProperties")
+            if isinstance(patterns, dict):
+                found += [sub for pat, sub in patterns.items() if re.search(pat, step)]
+            extra = part.get("additionalProperties")
+            if extra is True or isinstance(extra, dict):
+                found.append(extra if isinstance(extra, dict) else {})
+        if not found:
+            return False
+        nodes = found
+    return True
 
 
 def _same(a: Any, b: Any) -> bool:

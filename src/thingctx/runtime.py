@@ -39,6 +39,7 @@ from thingctx.thing import (
     is_wrapped_input,
     parse_thing,
     thing_slug,
+    undeclared_names,
     value_errors,
 )
 from thingctx.trust import (
@@ -542,12 +543,20 @@ class ThingClient:
         # -O is harmless (the None path is never reached).
         assert self._pdp is not None  # noqa: S101 (type-narrowing invariant, not a runtime check)
         form = affordance.primary_form(prefer=self._prefer)
+        undeclared: list[tuple[str | int, ...]] = []
+        if arguments is not None:
+            schema = (
+                affordance.input_schema if isinstance(affordance, WoTAction) else affordance.schema
+            )
+            top = getattr(affordance, "uri_variables", None) or {}
+            undeclared = undeclared_names(schema, arguments, top)
         request = AccessRequest(
             thing_id=affordance.thing_id,
             affordance=affordance.name,
             op=op,
             form_scheme=(form.scheme if form is not None else None),
             arguments=arguments,
+            undeclared=tuple(undeclared),
         )
         return await self._pdp.decide(self._identity, request), request
 
