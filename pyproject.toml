@@ -182,6 +182,12 @@ check_untyped_defs = true
 # that is not our type debt. Treat a missing import as untyped rather than an error.
 ignore_missing_imports = true
 
+# exclude only keeps mypy from finding _generated; a module that imports it still
+# has it checked, so its errors are ignored as well.
+[[tool.mypy.overrides]]
+module = ["thingctx.models.*._generated.*"]
+ignore_errors = true
+
 # The media plane's deps ship stubs written against newer Python than our floor;
 # do not parse them (we target 3.10, their .pyi use 3.12 syntax). We check only
 # how OUR code uses them, which ignore_missing_imports already covers.
