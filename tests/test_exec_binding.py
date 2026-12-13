@@ -125,3 +125,30 @@ async def test_child_env_is_scrubbed_of_secrets(monkeypatch):
     )
     res = await client.invoke("host__run")
     assert res["stdout"] == "ABSENT"
+
+
+_ECHO = [sys.executable, "-c", "import sys; print(sys.argv[1:])"]
+
+
+def _typed(command: list, kind: str) -> ThingClient:
+    td = _td(command)
+    td["actions"]["run"]["input"]["properties"]["msg"] = {"type": kind}
+    return ThingClient(tds=[td], bindings=[ExecBinding(allow_any=True)], approve_when="never")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("value", ["-oProxyCommand=touch x", "--output=/tmp/x", "-5"])
+async def test_an_argument_that_would_be_read_as_an_option_is_refused(value):
+    res = await _client([*_ECHO, "{msg}"]).invoke("host__run", {"msg": value})
+    assert "would read it as an option" in res["error"]
+    assert "exit_code" not in res
+
+
+@pytest.mark.asyncio
+async def test_a_bare_dash_a_typed_number_and_an_operand_after_a_double_dash_pass():
+    res = await _client([*_ECHO, "{msg}"]).invoke("host__run", {"msg": "-"})
+    assert res["exit_code"] == 0
+    res = await _typed([*_ECHO, "{msg}"], "integer").invoke("host__run", {"msg": -5})
+    assert res["stdout"] == "['-5']"
+    res = await _client([*_ECHO, "--", "{msg}"]).invoke("host__run", {"msg": "-x"})
+    assert res["stdout"] == "['--', '-x']"

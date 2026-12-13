@@ -4,6 +4,7 @@
 
 ### Security
 
+- The exec binding refuses a call argument that fills a command token and starts with `-`, since the program would read it as an option; with `ssh`, `-oProxyCommand=...` runs a local command. A bare `-`, a negative number the action's input schema types as `number` or `integer`, and any value after a literal `--` in the command still pass. Before, only an allowlisted interpreter refused such a value.
 - The MQTT gateway ignores a request the broker delivers as retained, and logs it. A request published with the retain flag stayed on the broker and was served again at every gateway start and every reconnect, running the action with no new request.
 
 ## 0.3.2 - 2026-11-29
