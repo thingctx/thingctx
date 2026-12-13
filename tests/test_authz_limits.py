@@ -348,3 +348,54 @@ def test_an_open_map_in_the_td_declares_its_keys() -> None:
     assert undeclared_names(tagged, {"x_a": "v"}) == []
     assert undeclared_names(tagged, {"y": "v"}) == [("y",)]
     assert undeclared_names({"type": "object", "additionalProperties": False}, {"a": 1}) == [("a",)]
+    assert undeclared_names({"type": "object", "additionalProperties": True}, {"a": 1}) == []
+
+
+def test_a_pattern_that_does_not_compile_declares_nothing() -> None:
+    from thingctx.thing import undeclared_names
+
+    broken = {"type": "object", "patternProperties": {"(": {"type": "string"}}}
+    assert undeclared_names(broken, {"a": "v"}) == [("a",)]
+
+
+def test_a_value_matching_const_or_enum_declares_what_is_beneath_it() -> None:
+    from thingctx.thing import undeclared_names
+
+    fixed = {
+        "type": "object",
+        "properties": {"mode": {"const": {"a": 1}}, "pick": {"enum": [{"b": 2}]}},
+    }
+    assert undeclared_names(fixed, {"mode": {"a": 1}, "pick": {"b": 2}}) == []
+    assert undeclared_names(fixed, {"pick": {"c": 3}}) == [("pick", "c")]
+
+
+def test_array_items_are_read_by_prefix_items_then_items() -> None:
+    from thingctx.thing import undeclared_names
+
+    schema = {
+        "type": "array",
+        "prefixItems": [{"type": "object", "properties": {"a": {}}}],
+        "items": {"type": "object", "properties": {"b": {}}},
+    }
+    assert undeclared_names(schema, [{"a": 1}, {"b": 2}]) == []
+    assert undeclared_names(schema, [{"b": 1}, {"a": 2}]) == [(0, "b"), (1, "a")]
+    assert undeclared_names({"type": "array"}, [{"x": 1}]) == [(0, "x")]
+
+
+def test_a_boolean_member_schema_declares_no_names_beneath_it() -> None:
+    from thingctx.thing import undeclared_names
+
+    schema = {"type": "object", "properties": {"a": True}}
+    assert undeclared_names(schema, {"a": {"b": 1}}) == [("a", "b")]
+
+
+def test_a_limit_names_a_position_by_items_patterns_or_an_open_map() -> None:
+    from thingctx.thing import names_position
+
+    listed = {"type": "array", "items": {"type": "object", "properties": {"a": {}}}}
+    assert names_position(listed, (0, "a"))
+    assert not names_position({"type": "array"}, (0,))
+    assert names_position({"type": "object", "patternProperties": {"^x_": {}}}, ("x_a",))
+    assert names_position({"type": "object", "additionalProperties": True}, ("n",))
+    assert names_position({"type": "object", "additionalProperties": {"type": "number"}}, ("n",))
+    assert not names_position({"type": "object", "properties": {"a": {}}}, ("b",))
