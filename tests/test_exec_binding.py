@@ -152,3 +152,14 @@ async def test_a_bare_dash_a_typed_number_and_an_operand_after_a_double_dash_pas
     assert res["stdout"] == "['-5']"
     res = await _client([*_ECHO, "--", "{msg}"]).invoke("host__run", {"msg": "-x"})
     assert res["stdout"] == "['--', '-x']"
+
+
+@pytest.mark.asyncio
+async def test_a_negative_number_is_refused_where_its_schema_could_take_a_string():
+    td = _td([*_ECHO, "{msg}"])
+    td["actions"]["run"]["input"]["properties"]["msg"] = {
+        "anyOf": [{"type": "number"}, {"type": "string"}]
+    }
+    client = ThingClient(tds=[td], bindings=[ExecBinding(allow_any=True)], approve_when="never")
+    res = await client.invoke("host__run", {"msg": "-5"})
+    assert "would read it as an option" in res["error"]
