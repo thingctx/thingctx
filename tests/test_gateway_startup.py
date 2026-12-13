@@ -224,3 +224,25 @@ async def test_a_new_connection_after_start_is_served_again(monkeypatch) -> None
     assert broker.route("tc/pump/actions/stop", "{}", False, None)
     assert broker.record("tc/pump/td")["id"] == "urn:demo:pump"
     await gateway.aclose()
+
+
+async def test_a_retained_request_is_not_served_again_at_each_start(monkeypatch) -> None:
+    broker = Broker()
+    stops: list[int] = []
+    monkeypatch.setattr("paho.mqtt.client.Client", lambda *a, **k: FakeClient(broker))
+    device = LocalBinding({"stop": lambda: stops.append(1) or {"stopped": True}, "rpm": lambda: 1})
+    gateway = Gateway(ThingClient(tds=[NATIVE], bindings=[device]), MqttGatewayBinding("bus:1883"))
+    await gateway.start()
+    caller = FakeClient(broker)
+    caller.connect()
+    caller.publish("tc/pump/actions/stop", "{}", retain=True)
+    for _ in range(20):
+        await asyncio.sleep(0)
+    assert stops == [1]
+
+    await gateway.aclose()
+    await gateway.start()
+    for _ in range(20):
+        await asyncio.sleep(0)
+    assert stops == [1]
+    await gateway.aclose()

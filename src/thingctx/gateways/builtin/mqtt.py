@@ -473,6 +473,13 @@ class MqttGatewayBinding:
     def _on_message(self, _c: Any, _u: Any, msg: Any) -> None:
         if self._loop is None:
             return
+        # A broker sets RETAIN on a message it replays from its store when the
+        # gateway subscribes, and clears it on one forwarded live (MQTT 5.0,
+        # section 3.3.1.3). A replayed request was served when it was sent, so
+        # serving it again would repeat it at every start and reconnect.
+        if getattr(msg, "retain", False):
+            _log.warning("ignored a retained request on %s", msg.topic)
+            return
         payload = msg.payload.decode() if isinstance(msg.payload, bytes) else str(msg.payload)
         # Carry the MQTT v5 properties through so _handle can read the caller's
         # authorization user-property (paho attaches them as msg.properties).

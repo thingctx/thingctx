@@ -73,11 +73,10 @@ class FakeClient:
     def matches(self, topic: str) -> bool:
         return any(topic_matches_sub(sub, topic) for sub in self.subs)
 
-    def deliver(self, topic: str, payload: Any, properties: Any) -> None:
+    def deliver(self, topic: str, payload: Any, properties: Any, retain: bool = False) -> None:
         body = payload.encode() if isinstance(payload, str) else payload
-        self.on_message(
-            self, None, SimpleNamespace(topic=topic, payload=body, properties=properties)
-        )
+        message = SimpleNamespace(topic=topic, payload=body, properties=properties, retain=retain)
+        self.on_message(self, None, message)
 
     def reconnect_delay_set(self, **_kw: Any) -> None:
         pass
@@ -125,7 +124,7 @@ class FakeClient:
             self.subs.add(topic)
             for name, (payload, props) in list(self.broker.retained.items()):
                 if topic_matches_sub(topic, name):
-                    self.deliver(name, payload, props)
+                    self.deliver(name, payload, props, retain=True)
         reason = SimpleNamespace(value=qos, is_failure=False) if granted else NOT_AUTHORIZED
         if self.on_subscribe is not None and not self.broker.silent:
             on_subscribe = self.on_subscribe
