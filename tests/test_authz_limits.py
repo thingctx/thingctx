@@ -313,3 +313,38 @@ def test_the_authzen_request_carries_the_undeclared_positions() -> None:
     request = AccessRequest(*MOVE, arguments={"a": 1}, undeclared=(("a",),))
     body = to_authzen_request({"sub": "op"}, request)
     assert body["context"]["undeclared"] == [["a"]]
+
+
+async def test_a_thing_level_uri_variable_the_form_names_is_declared() -> None:
+    td = {
+        **TD,
+        "uriVariables": {"unit": {"type": "string"}},
+        "actions": {
+            "go": {
+                "input": {"type": "object", "properties": {"rpm": {"type": "number"}}},
+                "forms": [{"href": "local://go/{unit}"}],
+            }
+        },
+    }
+    calls: list = []
+    base = ThingClient(tds=[td], bindings=[LocalBinding({"go": lambda **kw: calls.append(kw)})])
+    pdp = PolicyDecisionPoint(
+        build_vocabulary(parse_thing(td)),
+        LocalPolicyGrantSource(
+            {"operator": {limited(ARM, "go", "invokeaction", {"properties": {"rpm": _IN}})}}
+        ),
+    )
+    client = base.guarded(pdp, identity={"roles": ["operator"]})
+    await client.invoke("arm__go", {"rpm": 0.1, "unit": "a"})
+    assert len(calls) == 1
+
+
+def test_an_open_map_in_the_td_declares_its_keys() -> None:
+    from thingctx.thing import undeclared_names
+
+    numbers = {"type": "object", "additionalProperties": {"type": "number"}}
+    assert undeclared_names(numbers, {"a": 1}) == []
+    tagged = {"type": "object", "patternProperties": {"^x_": {"type": "string"}}}
+    assert undeclared_names(tagged, {"x_a": "v"}) == []
+    assert undeclared_names(tagged, {"y": "v"}) == [("y",)]
+    assert undeclared_names({"type": "object", "additionalProperties": False}, {"a": 1}) == [("a",)]

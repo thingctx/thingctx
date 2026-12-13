@@ -828,6 +828,8 @@ def _undeclared(
                 for p in parts
                 if isinstance(p.get("properties"), dict) and name in p["properties"]
             ]
+            if not subs:
+                subs = _open_members(parts, name)
             if subs:
                 _undeclared({"allOf": subs}, item, (*at, name), found, frozenset())
             elif not (not at and name in top):
@@ -835,6 +837,33 @@ def _undeclared(
     elif isinstance(value, list):
         for i, item in enumerate(value):
             _undeclared(_item_schema(parts, i), item, (*at, i), found, frozenset())
+
+
+def _open_members(parts: list[dict[str, Any]], name: str) -> list[Any]:
+    """The schemas that admit ``name`` without listing it: a matching
+    ``patternProperties`` entry, else ``additionalProperties`` given as a schema
+    or true, which a TD writes to declare a map of open keys."""
+    subs: list[Any] = []
+    for part in parts:
+        patterns = part.get("patternProperties")
+        if isinstance(patterns, dict):
+            subs += [sub for pattern, sub in patterns.items() if _searches(pattern, name)]
+    if subs:
+        return subs
+    for part in parts:
+        extra = part.get("additionalProperties")
+        if extra is True:
+            subs.append({})
+        elif isinstance(extra, dict):
+            subs.append(extra)
+    return subs
+
+
+def _searches(pattern: str, name: str) -> bool:
+    try:
+        return re.search(pattern, name) is not None
+    except re.error:
+        return False
 
 
 def _parts(schema: Any) -> list[dict[str, Any]]:

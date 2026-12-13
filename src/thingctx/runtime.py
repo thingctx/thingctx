@@ -32,6 +32,7 @@ from thingctx.thing import (
     WoTProperty,
     WoTThing,
     _filled_form,
+    _href_var_names,
     _tool_name,
     actions_to_tools,
     fill_declared,
@@ -548,7 +549,11 @@ class ThingClient:
             schema = (
                 affordance.input_schema if isinstance(affordance, WoTAction) else affordance.schema
             )
-            top = getattr(affordance, "uri_variables", None) or {}
+            # A variable an href names is declared whether the affordance or the
+            # Thing defines it; the tool projection merges both the same way.
+            top = set(getattr(affordance, "uri_variables", None) or {})
+            for each in affordance.forms:
+                top |= _href_var_names(each.href)
             undeclared = undeclared_names(schema, arguments, top)
         request = AccessRequest(
             thing_id=affordance.thing_id,
