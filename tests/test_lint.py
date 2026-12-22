@@ -37,12 +37,41 @@ def test_a_clean_td_produces_no_findings():
                 "description": "Set the target rotational speed of the pump.",
                 "safe": False,
                 "idempotent": True,
-                "input": {"type": "object", "properties": {"rpm": {"type": "number"}}},
+                "input": {
+                    "type": "object",
+                    "properties": {"rpm": {"type": "number", "unit": "rpm"}},
+                },
                 "forms": [{"href": "https://d/set", "htv:methodName": "POST"}],
             }
         },
     }
     assert lint_td(td) == []
+
+
+def test_action_input_without_unit_is_flagged():
+    td = {
+        "id": "urn:demo:pump",
+        "title": "Pump",
+        "actions": {
+            "set_speed": {
+                "description": "Set the target rotational speed.",
+                "safe": False,
+                "input": {
+                    "type": "object",
+                    "properties": {
+                        "rpm": {"type": "integer"},
+                        "label": {"type": "string"},
+                        "target": {"type": "number", "unit": "rpm"},
+                    },
+                },
+                "forms": [{"href": "https://d/set", "htv:methodName": "POST"}],
+            }
+        },
+    }
+    findings = [f for f in lint_td(td) if f.rule == "missing_units"]
+
+    assert [f.target for f in findings] == ["actions/set_speed/input/rpm"]
+    assert "input parameter" in findings[0].message
 
 
 def test_thin_description_and_generated_name():
