@@ -90,7 +90,7 @@ def _cmd_import_openapi(args: argparse.Namespace) -> int:
     spec = _load_cli_input(load_spec, args.spec, "OpenAPI spec")
     td = from_openapi(spec, base_url=args.base_url, id=args.id, title=args.title)
     out = json.dumps(td, indent=2) + "\n"
-    if args.out:
+    if args.out and args.out != "-":
         Path(args.out).write_text(out, encoding="utf-8")
         print(f"wrote {args.out} ({len(td.get('actions', {}))} actions)", file=sys.stderr)  # noqa: T201  # CLI output
     else:
@@ -459,7 +459,7 @@ def build_parser() -> argparse.ArgumentParser:
     imp_sub = imp.add_subparsers(dest="source", required=True)
     oa = imp_sub.add_parser("openapi", help="compile an OpenAPI 3.x spec into a TD")
     oa.add_argument("spec", help="OpenAPI spec: file path or http(s) URL (JSON or YAML)")
-    oa.add_argument("--out", help="write the TD here (default: stdout)")
+    oa.add_argument("--out", help="write the TD here ('-' or omitted: stdout)")
     oa.add_argument("--base-url", help="override the server URL from the spec")
     oa.add_argument("--id", help="TD id (default: urn:thingctx:<title-slug>)")
     oa.add_argument("--title", help="Thing title (default: info.title)")
