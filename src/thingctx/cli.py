@@ -164,11 +164,20 @@ def _cmd_auth_login(args: argparse.Namespace) -> int:
     client_id = args.client_id or cfg.get("client_id")
     client_secret = args.client_secret or cfg.get("client_secret")
 
-    missing = [k for k in ("authorization_url", "token_url") if not cfg.get(k)] + (
-        [] if client_id else ["client-id"]
-    )
-    if missing or not client_id:
-        raise SystemExit(f"missing required config: {', '.join(missing)}")
+    missing = [
+        flag
+        for flag, present in (
+            ("--authorization-url", cfg.get("authorization_url")),
+            ("--token-url", cfg.get("token_url")),
+            ("--client-id", client_id),
+        )
+        if not present
+    ]
+    if missing:
+        raise SystemExit(
+            f"missing required config: {', '.join(missing)} "
+            "(pass them directly, or use --td and --client-secrets-file)"
+        )
     client_id = str(client_id)
 
     store = FileTokenStore(args.store) if args.store else None
