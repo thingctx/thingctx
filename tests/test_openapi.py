@@ -153,6 +153,17 @@ def test_cli_writes_td(tmp_path):
     assert set(td["actions"]) == {"listWidgets", "createWidget", "deleteWidget"}
 
 
+def test_cli_writes_stdout_for_dash_out(tmp_path, capsys, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    spec_file = tmp_path / "api.json"
+    spec_file.write_text(json.dumps(SPEC))
+    rc = cli_main(["import", "openapi", str(spec_file), "--out", "-"])
+    assert rc == 0
+    td = json.loads(capsys.readouterr().out)
+    assert set(td["actions"]) == {"listWidgets", "createWidget", "deleteWidget"}
+    assert not (tmp_path / "-").exists()
+
+
 def test_parse_yaml_requires_yaml_or_falls_back():
     pytest.importorskip("yaml")
     from thingctx.openapi import _parse_spec
