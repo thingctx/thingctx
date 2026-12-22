@@ -2,11 +2,13 @@
 # SPDX-License-Identifier: Apache-2.0
 """Smoke tests over the shipped examples and registry TDs.
 
-Two guarantees a docs-only change can silently break, locked here:
+Guarantees a docs-only change can silently break, locked here:
 
 * the authorization example enforces deny (the write is DENIED, the read is
   ALLOWED), so a tool-name or separator drift cannot turn the deny demo into
   a silent allow;
+* the OAuth2 example completes a client-credentials round trip against its
+  local token and resource servers, issuing exactly one cached token;
 * the bundled time TD projects tools and invokes fully offline against the
   in-process time handler, so the quickstart stays runnable with no network
   and no credentials.
@@ -40,6 +42,13 @@ def _run_example(name: str) -> str:
     )
     assert proc.returncode == 0, f"{name} failed:\n{proc.stdout}\n{proc.stderr}"
     return proc.stdout
+
+
+def test_oauth2_example_runs_the_client_credentials_flow():
+    out = _run_example("05_oauth2.py")
+    assert "tokens issued: 1" in out
+    assert "bad secret refused:" in out
+    assert "OK: thingctx ran the OAuth2 flow" in out
 
 
 def test_authz_example_denies_write_and_allows_read():
