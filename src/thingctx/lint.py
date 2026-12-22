@@ -101,6 +101,7 @@ def lint_td(td: dict[str, Any]) -> list[LintFinding]:
         if isinstance(action, dict):
             _lint_action_risk(action, f"actions/{name}", out)
             _lint_empty_input(action, f"actions/{name}", out)
+            _lint_action_input_units(action, f"actions/{name}", out)
 
     for name, prop in (td.get("properties") or {}).items():
         if isinstance(prop, dict):
@@ -290,17 +291,30 @@ def _lint_empty_input(action: dict[str, Any], base: str, out: list[LintFinding])
         )
 
 
-def _lint_property_units(prop: dict[str, Any], base: str, out: list[LintFinding]) -> None:
+def _lint_property_units(
+    prop: dict[str, Any], base: str, out: list[LintFinding], *, kind: str = "property"
+) -> None:
     if prop.get("type") in ("number", "integer") and not prop.get("unit") and not prop.get("@type"):
         out.append(
             LintFinding(
                 "notice",
                 base,
                 "missing_units",
-                "numeric property has no unit and no @type; a model must guess what "
+                f"numeric {kind} has no unit and no @type; a model must guess what "
                 "the number measures.",
             )
         )
+
+
+def _lint_action_input_units(action: dict[str, Any], base: str, out: list[LintFinding]) -> None:
+    # An unlabelled number in an action input is worse than one in a property:
+    # the model is about to write it into a command the device executes.
+    schema = action.get("input")
+    if not isinstance(schema, dict):
+        return
+    for name, prop in (schema.get("properties") or {}).items():
+        if isinstance(prop, dict):
+            _lint_property_units(prop, f"{base}/input/{name}", out, kind="input parameter")
 
 
 def _lint_headers(aff: dict[str, Any], base: str, out: list[LintFinding]) -> None:
