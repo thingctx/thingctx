@@ -285,3 +285,54 @@ def test_thin_namespace_reads_at_id_when_id_is_blank():
     td["id"] = "   "
     td["@id"] = "urn:demo:x"
     assert "thin_namespace" in _rules(td)
+
+
+def _observable_td(form: dict, *, thing_forms: list | None = None) -> dict:
+    td = {
+        "id": "urn:demo:pump",
+        "title": "Pump",
+        "@type": "s4bldg:Pump",
+        "properties": {
+            "rpm": {
+                "@type": "tc:Speed",
+                "description": "Current rotational speed.",
+                "type": "number",
+                "unit": "rpm",
+                "observable": True,
+                "forms": [form],
+            }
+        },
+    }
+    if thing_forms is not None:
+        td["forms"] = thing_forms
+    return td
+
+
+def test_observable_property_without_observe_form_is_flagged():
+    findings = lint_td(_observable_td({"href": "https://d/rpm"}))
+
+    assert [f.rule for f in findings] == ["observable_without_form"]
+    assert findings[0].target == "properties/rpm"
+    assert findings[0].severity == "warn"
+
+
+def test_observable_property_accepts_observeproperty_form():
+    td = _observable_td({"href": "https://d/rpm", "op": ["readproperty", "observeproperty"]})
+
+    assert lint_td(td) == []
+
+
+def test_observable_property_accepts_thing_level_observeallproperties():
+    td = _observable_td(
+        {"href": "https://d/rpm"},
+        thing_forms=[{"href": "https://d", "op": "observeallproperties"}],
+    )
+
+    assert lint_td(td) == []
+
+
+def test_non_observable_property_needs_no_observe_form():
+    td = _observable_td({"href": "https://d/rpm"})
+    td["properties"]["rpm"]["observable"] = False
+
+    assert lint_td(td) == []
