@@ -107,9 +107,11 @@ mqtt = "thingctx.gateways.builtin.mqtt:MqttGatewayBinding"
 mcp = "thingctx.gateways.builtin.mcp:McpGatewayBinding"
 
 # In-process handlers for local:// Things. filesystem refuses every call until
-# THINGCTX_FS_ROOT names a sandbox directory.
+# THINGCTX_FS_ROOT names a sandbox directory; sqlite refuses until
+# THINGCTX_SQLITE_DB and THINGCTX_SQLITE_QUERY are set.
 [project.entry-points."thingctx.local_handlers"]
 filesystem = "thingctx.contrib.filesystem:make_filesystem_handler"
+sqlite = "thingctx.contrib.sqlite:make_sqlite_handler"
 time = "thingctx.contrib.time:make_time_handler"
 
 [tool.setuptools.packages.find]
