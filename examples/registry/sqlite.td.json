@@ -1,0 +1,33 @@
+{
+  "@context": "https://www.w3.org/2022/wot/td/v1.1",
+  "id": "urn:thingctx:sqlite",
+  "title": "SQLite",
+  "description": "A read-only view of one local SQLite database. The human who exposes it writes the SQL once in THINGCTX_SQLITE_QUERY and names the file in THINGCTX_SQLITE_DB; the model supplies only the named parameters for that query.",
+  "securityDefinitions": { "nosec_sc": { "scheme": "nosec" } },
+  "security": ["nosec_sc"],
+  "actions": {
+    "query": {
+      "description": "Run the configured read-only query with a map of named parameter values. Values are bound by sqlite3, never interpolated into the SQL.",
+      "input": {
+        "type": "object",
+        "properties": {
+          "parameters": {
+            "type": "object",
+            "description": "Named values for the query's :name placeholders.",
+            "additionalProperties": true
+          }
+        }
+      },
+      "output": {
+        "type": "object",
+        "properties": {
+          "columns": { "type": "array", "items": { "type": "string" } },
+          "rows": { "type": "array", "items": { "type": "object" } }
+        }
+      },
+      "safe": true,
+      "idempotent": true,
+      "forms": [{ "href": "local://query" }]
+    }
+  }
+}
