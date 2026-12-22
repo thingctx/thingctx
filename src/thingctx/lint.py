@@ -105,6 +105,7 @@ def lint_td(td: dict[str, Any]) -> list[LintFinding]:
     for name, prop in (td.get("properties") or {}).items():
         if isinstance(prop, dict):
             _lint_property_units(prop, f"properties/{name}", out)
+            _lint_observable_form(prop, td, f"properties/{name}", out)
 
     return out
 
@@ -301,6 +302,42 @@ def _lint_property_units(prop: dict[str, Any], base: str, out: list[LintFinding]
                 "the number measures.",
             )
         )
+
+
+def _declared_ops(forms: Any) -> set[str]:
+    ops: set[str] = set()
+    for form in forms or []:
+        if not isinstance(form, dict):
+            continue
+        op = form.get("op")
+        if isinstance(op, list):
+            ops.update(item for item in op if isinstance(item, str))
+        elif isinstance(op, str):
+            ops.add(op)
+    return ops
+
+
+def _lint_observable_form(
+    prop: dict[str, Any], td: dict[str, Any], base: str, out: list[LintFinding]
+) -> None:
+    # The flag alone promises a stream; without a form op the runtime cannot
+    # resolve one, and the model only finds out after it starts waiting.
+    if not prop.get("observable"):
+        return
+    if "observeproperty" in _declared_ops(prop.get("forms")):
+        return
+    if "observeallproperties" in _declared_ops(td.get("forms")):
+        return
+    out.append(
+        LintFinding(
+            "warn",
+            base,
+            "observable_without_form",
+            "property is observable but no form declares observeproperty; "
+            "subscribing cannot deliver a stream. Add op observeproperty or a "
+            "Thing-level observeallproperties form.",
+        )
+    )
 
 
 def _lint_headers(aff: dict[str, Any], base: str, out: list[LintFinding]) -> None:
