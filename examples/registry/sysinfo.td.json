@@ -1,0 +1,50 @@
+{
+  "@context": "https://www.w3.org/2022/wot/td/v1.1",
+  "id": "urn:thingctx:sysinfo",
+  "title": "System Info",
+  "description": "A self-contained host-facts Thing: its actions run on the in-process sysinfo handler that ships with thingctx, so it answers offline with no credentials and no device.",
+  "securityDefinitions": { "nosec_sc": { "scheme": "nosec" } },
+  "security": ["nosec_sc"],
+  "actions": {
+    "getHostInfo": {
+      "description": "Platform, system, release, machine and CPU count of the host thingctx runs on.",
+      "output": {
+        "type": "object",
+        "properties": {
+          "platform": { "type": "string" },
+          "system": { "type": "string" },
+          "release": { "type": "string" },
+          "machine": { "type": "string" },
+          "cpu_count": { "type": "integer" }
+        }
+      },
+      "safe": true,
+      "idempotent": true,
+      "forms": [{ "href": "local://getHostInfo" }]
+    },
+    "getDiskUsage": {
+      "description": "Total, used and free bytes of the filesystem holding a directory. Reports sizes only, never contents.",
+      "input": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "Directory to report on. Defaults to the process working directory."
+          }
+        }
+      },
+      "output": {
+        "type": "object",
+        "properties": {
+          "path": { "type": "string" },
+          "total_bytes": { "type": "integer" },
+          "free_bytes": { "type": "integer" },
+          "used_bytes": { "type": "integer" }
+        }
+      },
+      "safe": true,
+      "idempotent": true,
+      "forms": [{ "href": "local://getDiskUsage" }]
+    }
+  }
+}

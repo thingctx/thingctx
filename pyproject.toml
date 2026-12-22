@@ -111,6 +111,7 @@ mcp = "thingctx.gateways.builtin.mcp:McpGatewayBinding"
 [project.entry-points."thingctx.local_handlers"]
 filesystem = "thingctx.contrib.filesystem:make_filesystem_handler"
 time = "thingctx.contrib.time:make_time_handler"
+sysinfo = "thingctx.contrib.sysinfo:make_sysinfo_handler"
 
 [tool.setuptools.packages.find]
 where = ["src"]
