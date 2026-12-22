@@ -80,3 +80,14 @@ def test_import_openapi_unreachable_url_reports_read_error(monkeypatch):
     message = _exit_message(["import", "openapi", source])
 
     assert message == f"cannot read OpenAPI spec {source}: connection refused"
+
+
+def test_auth_login_missing_config_names_flags():
+    message = _exit_message(["auth", "login"])
+
+    assert "--authorization-url" in message
+    assert "--token-url" in message
+    assert "--client-id" in message
+    assert "authorization_url" not in message
+    assert "token_url" not in message
+    assert "--td" in message
