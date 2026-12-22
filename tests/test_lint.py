@@ -5,6 +5,8 @@ rejects a clean one. All offline: TDs are built inline."""
 
 from __future__ import annotations
 
+import json
+
 import pytest
 
 from thingctx.lint import lint_td
@@ -285,3 +287,66 @@ def test_thin_namespace_reads_at_id_when_id_is_blank():
     td["id"] = "   "
     td["@id"] = "urn:demo:x"
     assert "thin_namespace" in _rules(td)
+
+
+def _td_with_affordance(kind: str, name: str, aff: dict) -> dict:
+    """A TD whose only finding can come from the affordance under test."""
+    return {
+        "id": "urn:demo:pump:v1",
+        "title": "Water Pump",
+        "@type": "s4bldg:Pump",
+        kind: {name: {"@type": "saref:SetLevelCommand", "forms": [{"href": "https://d"}], **aff}},
+    }
+
+
+@pytest.mark.parametrize("kind", ["actions", "properties", "events"])
+def test_description_that_repeats_the_name_is_flagged(kind):
+    findings = lint_td(_td_with_affordance(kind, "rpm", {"description": "rpm"}))
+
+    duplicate = [f for f in findings if f.rule == "thin_description"]
+    assert len(duplicate) == 1
+    assert duplicate[0].severity == "notice"
+    assert duplicate[0].target == f"{kind}/rpm"
+    assert "duplicates the name" in duplicate[0].message
+
+
+def test_title_that_repeats_the_name_is_flagged_like_a_description():
+    # Projection uses description, then title, so a title equal to the name
+    # reaches the model as the same empty answer.
+    findings = lint_td(_td_with_affordance("properties", "rpm", {"title": "rpm"}))
+
+    duplicate = [f for f in findings if f.rule == "thin_description"]
+    assert len(duplicate) == 1
+    assert "duplicates the name" in duplicate[0].message
+
+
+def test_description_that_mentions_the_name_is_not_the_duplicate_rule():
+    findings = lint_td(
+        _td_with_affordance("properties", "rpm", {"description": "rpm as measured at the shaft."})
+    )
+
+    assert [f.rule for f in findings if f.target == "properties/rpm"] == []
+
+
+def test_duplicate_rule_is_case_sensitive_like_the_name_it_compares():
+    # ``RPM`` is not the projected name, so it is a description a model can read.
+    findings = lint_td(_td_with_affordance("properties", "rpm", {"description": "RPM"}))
+
+    assert not any("duplicates the name" in f.message for f in findings)
+
+
+def test_lint_finding_as_dict_round_trips_every_field():
+    finding = lint_td(_td_with_affordance("properties", "rpm", {"description": "rpm"}))[0]
+
+    assert finding.as_dict() == {
+        "severity": finding.severity,
+        "target": finding.target,
+        "rule": finding.rule,
+        "message": finding.message,
+    }
+    assert set(finding.as_dict()) == {"severity", "target", "rule", "message"}
+
+
+def test_lint_finding_as_dict_is_json_safe():
+    # The CLI and the MCP tool serialize findings directly.
+    json.dumps([f.as_dict() for f in lint_td(_td_with_affordance("actions", "go", {}))])
